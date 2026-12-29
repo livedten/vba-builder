@@ -373,7 +373,7 @@ pub fn export(template: &Path, name: &str, out: &Path) -> Result<()> {
 }
 
 /// Verify and extract UTF-8 VBA code from an explicitly supplied native VBE pair.
-pub fn read(frm: &Path, frx: &Path, code_page: u16) -> Result<String> {
+fn read_pair(frm: &Path, frx: &Path, code_page: u16) -> Result<(Frame, Container)> {
     let filename = frx
         .file_name()
         .and_then(|n| n.to_str())
@@ -394,13 +394,199 @@ pub fn read(frm: &Path, frx: &Path, code_page: u16) -> Result<String> {
     }
     let text = decode(&rebuild::load(frm, MAX_STREAM)?, code_page)?;
     let bytes = rebuild::load(frx, MAX_FILE)?;
-    let (frame, _) = pair(&text, &bytes, filename)?;
-    Ok(frame.code)
+    pair(&text, &bytes, filename)
+}
+
+pub fn read(frm: &Path, frx: &Path, code_page: u16) -> Result<String> {
+    Ok(read_pair(frm, frx, code_page)?.0.code)
 }
 
 pub fn extract_code(frm: &Path, frx: &Path, code_page: u16, output: &Path) -> Result<()> {
     let code = read(frm, frx, code_page)?;
     rebuild::write_output(output, code.as_bytes())
+}
+
+/// Replace an existing form's code and designer data with an adjacent FRM/FRX pair.
+/// This conservative operation requires the same logical resource topology and
+/// metadata. It does not create/remove controls' storage entries or new forms.
+pub fn replace(
+    template: &Path,
+    name: &str,
+    frm: &Path,
+    frx: &Path,
+    output: &Path,
+) -> Result<usize> {
+    let original = rebuild::load(template, MAX_FILE)?;
+    let mut source = cfb::CompoundFile::open(Cursor::new(original.as_slice()))?;
+    let project = crate::inspect_container(&mut source)?;
+    let mut matches = project.sources.iter().enumerate().filter(|(_, s)| {
+        s.kind == crate::Kind::Form && s.name.to_lowercase() == name.to_lowercase()
+    });
+    let (index, module) = matches
+        .next()
+        .ok_or_else(|| Error::format("UserForm not found"))?;
+    if matches.next().is_some() {
+        return Err(Error::format("ambiguous UserForm identity"));
+    }
+    let cp = project.directory.codepage;
+    let (frame, mut resources) = read_pair(frm, frx, cp)?;
+    if frame.name != module.name {
+        return Err(Error::format(
+            "FRM must have the exact existing form identity",
+        ));
+    }
+    let parent = project
+        .storage
+        .parent()
+        .ok_or_else(|| Error::format("missing project root"))?;
+    let candidate = parent.join(&project.directory.modules[index].stream);
+    let entry = source.entry(&candidate)?;
+    let root = entry.path().to_path_buf();
+    if !entry.is_storage() || root.parent() != Some(parent) || root == project.storage {
+        return Err(Error::format("invalid designer storage identity"));
+    }
+    let frame_path = root.join(FRAME);
+    let old_frame_raw = read_stream(&mut source, &frame_path)?;
+    let old_frame = parse_frame(&decode(&old_frame_raw, cp)?)?;
+    if old_frame.name != module.name
+        || !old_frame.code.trim().is_empty()
+        || old_frame.properties.contains_key("OleObjectBlob")
+    {
+        return Err(Error::format("unsupported template designer frame"));
+    }
+
+    // Canonical resource paths relative to designer root. The root CLSID is
+    // normalized in the standalone FRX, but its original value is preserved in SWP.
+    let mut mapped = BTreeMap::new();
+    for (i, e) in source.walk_storage(&root)?.enumerate() {
+        if i >= 8192 {
+            return Err(Error::format("designer entry limit exceeded"));
+        }
+        let rel = e
+            .path()
+            .strip_prefix(&root)
+            .map_err(|_| Error::format("designer entry outside root"))?;
+        if rel == Path::new(FRAME) {
+            continue;
+        }
+        let path = Path::new("/").join(rel);
+        mapped.insert(path, e.path().to_path_buf());
+    }
+    let resource_paths = resources
+        .walk()
+        .map(|e| e.path().to_path_buf())
+        .collect::<BTreeSet<_>>();
+    if mapped.len() > 8192 || mapped.keys().cloned().collect::<BTreeSet<_>>() != resource_paths {
+        return Err(Error::format(
+            "FRX topology differs from template; structural form edits are unsupported",
+        ));
+    }
+
+    let mut edits = BTreeMap::new();
+    for (relative, path) in mapped {
+        let a = source.entry(&path)?;
+        let b = resources.entry(&relative)?;
+        let root_ok = relative == Path::new("/")
+            && (a.clsid().to_string() == CLSID || a.clsid().to_string() == ZERO_CLSID);
+        if a.is_stream() != b.is_stream()
+            || a.state_bits() != b.state_bits()
+            || (!root_ok && a.clsid() != b.clsid())
+        {
+            return Err(Error::format("FRX entry metadata differs from template"));
+        }
+        if a.is_stream() {
+            let bytes = read_stream(&mut resources, &relative)?;
+            if read_stream(&mut source, &path)? != bytes {
+                edits.insert(path, bytes);
+            }
+        }
+    }
+
+    let mut properties = frame.properties.clone();
+    properties.remove("OleObjectBlob");
+    if let Some(value) = old_frame.properties.get("TypeInfoVer") {
+        properties.insert("TypeInfoVer".into(), value.clone());
+    }
+    if properties != old_frame.properties {
+        let mut text = format!(
+            "VERSION 5.00\r\nBegin {{{}}} {} \r\n",
+            CLSID.to_ascii_uppercase(),
+            frame.name
+        );
+        for key in [
+            "Caption",
+            "ClientHeight",
+            "ClientLeft",
+            "ClientTop",
+            "ClientWidth",
+            "ShowModal",
+            "StartUpPosition",
+            "TypeInfoVer",
+        ] {
+            if let Some(value) = properties.get(key) {
+                text.push_str(&format!("   {key:<16} =   {value}\r\n"));
+            }
+        }
+        text.push_str("End\r\n");
+        let encoded = classfile::encoded(&text, cp)?;
+        let checked = parse_frame(&decode(&encoded, cp)?)?;
+        if checked.properties != properties || checked.name != frame.name {
+            return Err(Error::format("VBFrame property verification failed"));
+        }
+        edits.insert(frame_path, encoded);
+    }
+    drop(source);
+    // The existing serializer verifies the protection/signature state, invalidates
+    // all compiled caches, and verifies code + unchanged streams before this edit.
+    let (rebuilt, _) =
+        rebuild::serialize_bytes(original, |_| Ok(BTreeMap::from([(index, frame.code)])))?;
+    let mut copy = cfb::CompoundFile::open(Cursor::new(rebuilt.clone()))?;
+    let expected_paths = rebuild::stream_paths(&copy);
+    for (path, data) in &edits {
+        if !path.starts_with(&root) || !expected_paths.contains(path) {
+            return Err(Error::format("designer edit outside verified resource set"));
+        }
+        rebuild::rewrite_stream(&mut copy, path, data)?;
+    }
+    copy.flush()?;
+    let output_bytes = copy.into_inner().into_inner();
+    if output_bytes.len() as u64 > MAX_FILE {
+        return Err(Error::format("rebuilt file size limit exceeded"));
+    }
+    let mut verified = cfb::CompoundFile::open(Cursor::new(output_bytes.as_slice()))?;
+    let mut before = cfb::CompoundFile::open(Cursor::new(rebuilt.as_slice()))?;
+    if rebuild::stream_paths(&verified) != expected_paths {
+        return Err(Error::format(
+            "designer replacement changed stream topology",
+        ));
+    }
+    for path in expected_paths {
+        let expected = match edits.get(&path) {
+            Some(data) => data.clone(),
+            None => read_stream(&mut before, &path)?,
+        };
+        if read_stream(&mut verified, &path)? != expected {
+            return Err(Error::format("designer replacement verification failed"));
+        }
+    }
+    // Verify storage and stream identities/metadata, excluding timestamps and
+    // physical allocation. No unrelated entry may appear or disappear.
+    let inventory = |c: &cfb::CompoundFile<Cursor<&[u8]>>| {
+        c.walk()
+            .map(|e| {
+                (
+                    e.path().to_path_buf(),
+                    (e.is_stream(), e.clsid().to_string(), e.state_bits()),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    if inventory(&before) != inventory(&verified) {
+        return Err(Error::format("designer replacement changed entry metadata"));
+    }
+    crate::inspect_container(&mut verified)?;
+    rebuild::write_output(output, &output_bytes)?;
+    Ok(edits.len())
 }
 
 #[cfg(test)]

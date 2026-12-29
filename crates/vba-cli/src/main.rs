@@ -3,7 +3,7 @@ use std::{env, path::Path, process::ExitCode};
 
 fn help() {
     println!(
-        "VBA Builder {}\n\nUSAGE:\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n  vba-builder export-project <template> <new-directory>\n  vba-builder build-project <template> <project-directory> <new-output>\n  vba-builder export-class <template> <name> <new.cls> [--native]\n  vba-builder add-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder replace-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder export-form <template> <name> <new-directory>\n  vba-builder verify-form <template> <name> <snapshot-directory>\n  vba-builder export-vbe-form <template> <name> <new-directory>\n  vba-builder verify-vbe-form <form.frm> <form.frx> <code-page>\n  vba-builder extract-vbe-form-code <form.frm> <form.frx> <code-page> <new-code-file>\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
+        "VBA Builder {}\n\nUSAGE:\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n  vba-builder export-project <template> <new-directory>\n  vba-builder build-project <template> <project-directory> <new-output>\n  vba-builder export-class <template> <name> <new.cls> [--native]\n  vba-builder add-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder replace-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder export-form <template> <name> <new-directory>\n  vba-builder verify-form <template> <name> <snapshot-directory>\n  vba-builder export-vbe-form <template> <name> <new-directory>\n  vba-builder verify-vbe-form <form.frm> <form.frx> <code-page>\n  vba-builder extract-vbe-form-code <form.frm> <form.frx> <code-page> <new-code-file>\n  vba-builder replace-vbe-form <template> <name> <form.frm> <form.frx> <new-output>\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -151,6 +151,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!(
                 "Supported FRM/FRX structure verified; native import and VBA compilation are unverified."
             );
+        }
+        ("replace-vbe-form", 6) => {
+            let changed = vba_core::vbeform::replace(
+                Path::new(&args[1]),
+                args[2].to_str().ok_or("form name must be Unicode")?,
+                Path::new(&args[3]),
+                Path::new(&args[4]),
+                Path::new(&args[5]),
+            )?;
+            println!("{changed} designer streams changed; native host testing is required.");
         }
         ("export-class", 4 | 5) => {
             let native = args.len() == 5;

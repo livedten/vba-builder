@@ -751,6 +751,66 @@ fn native_style_form_pair_roundtrip_and_guards() {
         fs::write(&frm, s).unwrap();
         assert!(vbeform::read(&frm, &frx, 1251).is_err());
     }
-    fs::write(&frm, original_frm).unwrap();
+    fs::write(&frm, &original_frm).unwrap();
+    let unchanged = temp.0.join("unchanged.swp");
+    assert_eq!(
+        vbeform::replace(&input, "Dialog", &frm, &frx, &unchanged).unwrap(),
+        0
+    );
+    let modified = original_frm.replace("Demo", "Changed") + "' changed\r\n";
+    fs::write(&frm, &modified).unwrap();
+    // Alter only a synthetic nested object stream, retaining its logical identity.
+    let mut c = cfb::CompoundFile::open(std::io::Cursor::new(original_frx[24..].to_vec())).unwrap();
+    {
+        let mut stream = c.open_stream("/i01/o").unwrap();
+        stream.set_len(0).unwrap();
+        stream.write_all(&[0x11, 0x22, 0x33]).unwrap();
+    }
+    c.flush().unwrap();
+    let raw = c.into_inner().into_inner();
+    let mut updated_frx = original_frx[..24].to_vec();
+    updated_frx[4..8].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+    updated_frx.extend(raw);
+    fs::write(&frx, &updated_frx).unwrap();
+    let updated = temp.0.join("updated.swp");
+    assert_eq!(
+        vbeform::replace(&input, "Dialog", &frm, &frx, &updated).unwrap(),
+        2
+    );
+    assert!(
+        inspect(&updated).unwrap().sources[2]
+            .text
+            .ends_with("' changed\r\n")
+    );
+    {
+        use std::io::Read;
+        let mut c = cfb::open(&updated).unwrap();
+        let mut data = vec![];
+        c.open_stream("/apc/Dialog/i01/o")
+            .unwrap()
+            .read_to_end(&mut data)
+            .unwrap();
+        assert_eq!(data, [0x11, 0x22, 0x33]);
+        data.clear();
+        c.open_stream("/apc/Dialog/\u{3}VBFrame")
+            .unwrap()
+            .read_to_end(&mut data)
+            .unwrap();
+        let frame = String::from_utf8(data).unwrap();
+        assert!(frame.contains("Changed"));
+        assert!(frame.contains("TypeInfoVer"));
+    }
+    assert!(vbeform::replace(&input, "Dialog", &frm, &frx, &updated).is_err());
+    let mut c = cfb::CompoundFile::open(std::io::Cursor::new(updated_frx[24..].to_vec())).unwrap();
+    c.create_storage("/extra").unwrap();
+    c.flush().unwrap();
+    let raw = c.into_inner().into_inner();
+    let mut bad = original_frx[..24].to_vec();
+    bad[4..8].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+    bad.extend(raw);
+    fs::write(&frx, bad).unwrap();
+    let rejected = temp.0.join("rejected.swp");
+    assert!(vbeform::replace(&input, "Dialog", &frm, &frx, &rejected).is_err());
+    assert!(!rejected.exists());
     assert_eq!(fs::read(input).unwrap(), before);
 }

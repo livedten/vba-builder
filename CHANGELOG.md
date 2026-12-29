@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.2-alpha.1 — 2026-12-29
+
+- Add replace-vbe-form to replace code and opaque designer resources in one existing form using a matching FRM/FRX pair.
+- Require the same resource entry topology, metadata, form identity and project code page convention. Preserve internal TypeInfoVer and root CLSID.
+- Verify all stream data and entry metadata; refuse malformed or incompatible pairs, protected projects and existing output paths.
+- Native host acceptance and structural designer edits remain pending.
+
 ## 0.4.1-alpha.1 — 2026-12-29
 
 - Add experimental export-vbe-form for conventional Microsoft Forms FRM/FRX pairs using the observed wrapper convention.

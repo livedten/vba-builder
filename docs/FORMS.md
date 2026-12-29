@@ -76,3 +76,25 @@ semantics of each control payload.
 until verified in a disposable copy. The code-extraction path does not import the FRX design into
 a SWP; it retains the existing template design. Structural additions of new forms and replacing
 designer resources remain future work. See the [native acceptance gate](https://github.com/livedten/vba-builder/issues/1).
+
+## Replace an existing form (0.4.2-alpha.1)
+
+```powershell
+vba-builder.exe replace-vbe-form Original.swp Dialog Dialog.vbe/Dialog.frm Dialog.vbe/Dialog.frx Updated.swp
+```
+
+This experimental command reads the pair using the original project's code page.
+Only pairs in the template's native code page are supported. The form name,
+logical designer entry topology, storage/stream metadata and root designer
+class must match. The existing VBA source is rebuilt using the normal protection,
+signature and attribute checks. The command replaces existing opaque resource
+streams and known VBFrame properties; it retains the project's original internal
+TypeInfoVer and designer root CLSID. All stream payloads and entry metadata
+are verified before writing a separate output. Timestamp and sector-allocation
+differences are not compared. No execution of VBA or designer controls occurs.
+
+The command does not create, rename or delete a form or its storage entries.
+It cannot infer whether a changed opaque resource is semantically valid or whether
+a control change remains compatible with its VBA events. Even with identical
+topology, test the output in a disposable native host. Do not equate structural
+validation with correct layout, compilation or execution.
