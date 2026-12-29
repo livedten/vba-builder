@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0-alpha.1 — 2026-12-29
+
+- Add export-form and verify-form for raw designer snapshots.
+- Bind the designer to the declared module stream; capture nested storages, entry metadata, and exact stream payloads.
+- Verify original/rebuilt designer data against the snapshot, including hashes, missing files and changed payloads.
+- Keep form source separately in UTF-8. Native FRM/FRX conversion, control editing and VBE testing remain pending.
+
 ## 0.3.1-alpha.1 — 2026-12-29
 
 - Add manifest-driven project export and rebuild, bound to the exact template SHA-256.

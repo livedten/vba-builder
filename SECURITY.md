@@ -5,3 +5,5 @@ This alpha reads and serializes potentially untrusted binary files but does not 
 Report vulnerabilities privately through GitHub's private vulnerability reporting feature if available, or contact the maintainer without disclosing sensitive samples publicly.
 
 Manifest builds require the exact template SHA-256 and expected component mapping. Symlinked source entries and unexpected files in component directories are rejected. A manifest is not a digital signature or provenance certificate.
+
+Designer snapshots use generated numeric filenames, not untrusted CFB entry names. Verification treats payloads as opaque data and does not execute controls or macros.

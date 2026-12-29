@@ -3,7 +3,7 @@ use std::{env, path::Path, process::ExitCode};
 
 fn help() {
     println!(
-        "VBA Builder {}\n\nUSAGE:\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n  vba-builder export-project <template> <new-directory>\n  vba-builder build-project <template> <project-directory> <new-output>\n  vba-builder export-class <template> <name> <new.cls> [--native]\n  vba-builder add-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder replace-class <template> <name> <source.cls> <new-output> [--native]\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
+        "VBA Builder {}\n\nUSAGE:\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n  vba-builder export-project <template> <new-directory>\n  vba-builder build-project <template> <project-directory> <new-output>\n  vba-builder export-class <template> <name> <new.cls> [--native]\n  vba-builder add-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder replace-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder export-form <template> <name> <new-directory>\n  vba-builder verify-form <template> <name> <snapshot-directory>\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -110,6 +110,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!(
                 "Serialized {} modules ({} changed); verified {} unchanged streams; {} bytes. Host testing is required.",
                 report.modules, report.changed, report.preserved_streams, report.bytes
+            );
+        }
+        ("export-form" | "verify-form", 4) => {
+            let template = Path::new(&args[1]);
+            let name = args[2].to_str().ok_or("form name must be Unicode")?;
+            let bundle = Path::new(&args[3]);
+            let designer = if cmd == "export-form" {
+                vba_core::forms::export(template, name, bundle)?
+            } else {
+                vba_core::forms::verify(template, name, bundle)?
+            };
+            println!(
+                "{} designer entries. Raw designer snapshot, not importable FRM/FRX.",
+                designer.entries.len()
             );
         }
         ("export-class", 4 | 5) => {

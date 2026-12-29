@@ -2,7 +2,7 @@
 
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Status: 0.3.1-alpha.1 — experimental template-based serialization, class files and manifest-driven projects, not a VBA compiler.**
+**Status: 0.4.0-alpha.1 — experimental template-based serialization, class files, project manifests and UserForm designer snapshots, not a VBA compiler.**
 
 ## Current scope
 
@@ -16,6 +16,7 @@ An open-source Rust toolkit for inspecting, extracting and eventually rebuilding
 - Add, rename or remove writable standard modules and ordinary classes in an existing template; update dir, PROJECT and PROJECTwm together.
 - Export a manifest-driven source tree, including conventional .cls files for ordinary classes.
 - Export, add and replace ordinary classes using UTF-8 or the original project code page.
+- Export and verify raw UserForm designer snapshots, including nested storages, stream payloads and hashes; not native FRM/FRX.
 - Encode MS-OVBA data, invalidate version-dependent caches and verify output by reading it back.
 - Preserve all other streams, including designer data, byte-for-byte; refuse protected projects and unrecognized signature streams.
 
@@ -63,6 +64,6 @@ For limitations, cache handling, and a manual SOLIDWORKS test procedure, see [te
 
 For structural edits, see [module and class management](docs/STRUCTURE.md). Rename/remove do not update call sites in other modules; review source references before host testing.
 
-See [roadmap](docs/ROADMAP.md), [format notes](docs/FORMAT.md), [security](SECURITY.md), [Russian overview](docs/README.ru.md).
+See [UserForm designer snapshots](docs/FORMS.md), [roadmap](docs/ROADMAP.md), [format notes](docs/FORMAT.md), [security](SECURITY.md), [Russian overview](docs/README.ru.md).
 
 License: MIT.

@@ -2,6 +2,7 @@
 pub mod classfile;
 pub mod compression;
 pub mod dir;
+pub mod forms;
 pub mod manifest;
 pub mod rebuild;
 pub mod structure;

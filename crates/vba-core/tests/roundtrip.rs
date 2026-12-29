@@ -578,3 +578,90 @@ fn manifest_tree_and_rebuild() {
     assert!(manifest::build_project(&added, &folder, &other).is_err());
     assert!(!other.exists());
 }
+
+#[test]
+fn designer_snapshot_preserves_nested_streams_and_detects_changes() {
+    use vba_core::forms;
+    let temp = Temp::new();
+    let input = temp.0.join("original.swp");
+    fixture(&input, 0, false);
+    {
+        let mut c = cfb::open_rw(&input).unwrap();
+        c.create_stream("/apc/Dialog/\u{3}VBFrame")
+            .unwrap()
+            .write_all(
+                b"VERSION 5.00\r\nBegin {C62A69F0-16DC-11CE-9E98-00AA00574A4F} Dialog\r\nEnd\r\n",
+            )
+            .unwrap();
+        c.create_storage("/apc/Dialog/i01").unwrap();
+        c.set_state_bits("/apc/Dialog/i01", 123).unwrap();
+        c.create_stream("/apc/Dialog/i01/o")
+            .unwrap()
+            .write_all(&[0, 0xff, 0x11, 0])
+            .unwrap();
+        c.create_storage("/apc/Dialog/empty").unwrap();
+        c.create_stream("/apc/Dialog/i01/f").unwrap();
+        c.flush().unwrap();
+    }
+    let before = fs::read(&input).unwrap();
+    let bundle = temp.0.join("bundle");
+    let manifest = forms::export(&input, "Dialog", &bundle).unwrap();
+    assert_eq!(manifest.entries.len(), 7);
+    assert!(
+        manifest
+            .entries
+            .iter()
+            .any(|e| e.path == ["i01", "o"] && e.length == 4)
+    );
+    assert!(
+        manifest
+            .entries
+            .iter()
+            .any(|e| e.path == ["i01"] && e.state_bits == 123)
+    );
+    assert!(
+        manifest
+            .entries
+            .iter()
+            .any(|e| e.path == ["empty"] && e.kind == "storage")
+    );
+    assert_eq!(forms::verify(&input, "Dialog", &bundle).unwrap(), manifest);
+    assert!(forms::export(&input, "Dialog", &bundle).is_err());
+    assert_eq!(fs::read(&input).unwrap(), before);
+    let code = bundle.join("code.frm.txt");
+    let text = fs::read_to_string(&code).unwrap() + "' changed\r\n";
+    fs::write(&code, text).unwrap();
+    let output = temp.0.join("rebuilt.swp");
+    rebuild::replace(&input, "Dialog", &code, &output).unwrap();
+    assert_eq!(forms::verify(&output, "Dialog", &bundle).unwrap(), manifest);
+
+    let entry = manifest
+        .entries
+        .iter()
+        .find(|e| e.path == ["i01", "o"])
+        .unwrap();
+    let blob = bundle.join("streams").join(entry.file.as_ref().unwrap());
+    fs::write(&blob, [0, 0xff, 0x12, 0]).unwrap();
+    assert!(forms::verify(&output, "Dialog", &bundle).is_err());
+    fs::write(&blob, [0, 0xff, 0x11, 0]).unwrap();
+    fs::write(bundle.join("streams/extra.bin"), b"unexpected").unwrap();
+    assert!(forms::verify(&output, "Dialog", &bundle).is_err());
+    fs::remove_file(bundle.join("streams/extra.bin")).unwrap();
+    {
+        let mut c = cfb::open_rw(&output).unwrap();
+        c.set_state_bits("/apc/Dialog/i01", 124).unwrap();
+        c.flush().unwrap();
+    }
+    assert!(forms::verify(&output, "Dialog", &bundle).is_err());
+}
+
+#[test]
+fn designer_snapshot_requires_named_form_and_documented_streams() {
+    let temp = Temp::new();
+    let input = temp.0.join("original.swp");
+    fixture(&input, 0, false);
+    let out = temp.0.join("bundle");
+    assert!(vba_core::forms::export(&input, "Main", &out).is_err());
+    assert!(vba_core::forms::export(&input, "Dialog", &out).is_err());
+    assert!(!out.exists());
+}

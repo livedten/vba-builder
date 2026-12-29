@@ -1,0 +1,49 @@
+# UserForm designer snapshots (0.4.0-alpha.1)
+
+This stage adds lossless read-only extraction and verification of existing designer
+storage. It does NOT generate VBE-importable FRM/FRX files, add new forms, edit controls
+or execute VBA.
+
+```powershell
+vba-builder.exe export-form Original.swp Dialog Dialog.snapshot
+vba-builder.exe verify-form Original.swp Dialog Dialog.snapshot
+
+# Edit the UTF-8 code, keeping module attributes and component name.
+vba-builder.exe replace Original.swp Dialog Dialog.snapshot/code.frm.txt Updated.swp
+vba-builder.exe verify-form Updated.swp Dialog Dialog.snapshot
+```
+
+The snapshot contains:
+
+```text
+Dialog.snapshot/
+  code.frm.txt
+  designer.toml
+  streams/
+    0001.bin
+    0002.bin
+    ...
+```
+
+The manifest includes the module name, declared stream name, code page, full relative
+CFB entry identities, entry types, CLSIDs, state bits, lengths and SHA-256 for each
+stream. Nested storages and empty entries are included. Stream bytes are stored
+without modification. Generated numeric names keep logical CFB names (which may
+contain control characters) separate from filesystem paths. Timestamps and CFB sector
+allocation are not part of this snapshot. No stream content or private paths are
+written into the public repository.
+
+Verification checks the designer against the original or rebuilt file and verifies
+every snapshot stream byte-for-byte, rejecting unexpected or missing streams and
+symlinked inputs. Code is separate and can change. Matching designer snapshots do
+not prove correct control behavior or valid VBA compilation.
+
+Designer identity comes from the declared MODULESTREAMNAME at the VBA project root;
+the required VBFrame and primary form stream must exist. Unknown payloads are kept
+opaque. See [MS-OVBA designer storages](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ovba/f614ae64-1b3d-47be-a166-0e10b8230026),
+[VBFrame](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ovba/0c41936d-7c18-4ec6-8229-544fdd7408b3)
+and [MS-OFORMS parent controls](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-oforms/5eec5f0d-d53e-479f-a82f-bbb688ebe65a).
+
+Next: study actual native VBE-exported FRM/FRX pairs, verify their binary layout,
+define supported control types, then implement conversion and test native import
+and export. Do not label raw CFB stream snapshots as FRX files.
