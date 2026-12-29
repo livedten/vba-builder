@@ -1,0 +1,19 @@
+[workspace]
+members = ["crates/vba-core", "crates/vba-cli"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0-alpha.1"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/livedten/vba-builder"
+
+[workspace.dependencies]
+cfb = "0.10"
+encoding_rs = "0.8"
+vba-core = { path = "crates/vba-core" }
+
+[profile.release]
+lto = "thin"
+strip = true

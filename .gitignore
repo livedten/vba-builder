@@ -1,0 +1,13 @@
+/target/
+/local/
+/private/
+/dist/
+*.swp
+*.swb
+*.xlsm
+*.docm
+*.pptm
+*.accdb
+*.dvb
+*.frx
+*.bin

@@ -1,0 +1,14 @@
+# Roadmap
+
+| Milestone | Scope | Acceptance gate |
+|---|---|---|
+| 0.1 | Read-only CFB/OVBA reader, metadata, source extraction | Synthetic tests and private local fixtures |
+| 0.2 | MS-OVBA compressor and template-based source replacement | Round-trip tests, no stale performance caches, actual host opens and runs |
+| 0.3 | Add/remove standard and class modules | Project metadata consistency and host validation |
+| 0.4 | UserForm designer and FRM/FRX research | Designer and binary-resource round trips in VBE |
+| 0.5 | Experimental SWP generation | Real SOLIDWORKS 2023+ x64 test on a clean Windows machine |
+| 0.6 | Office ZIP adapters and references | Independent verified fixtures for each host |
+| 0.9 | Batch tools, cross-platform CLI, GUI | Reproducible releases, documented limitations |
+| 1.0 | Stable release | Host compatibility matrix, regression tests, no known critical defects |
+
+Access and AutoCAD are research targets, not promised support.
