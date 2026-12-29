@@ -14,11 +14,22 @@ pub struct Module {
     pub(crate) readonly: bool,
     pub procedural: bool,
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReferenceInfo {
+    pub name: Option<String>,
+    pub kind: &'static str,
+    pub libid: Option<String>,
+    pub is_forms_control: bool,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+}
+
 #[derive(Debug)]
 pub struct Directory {
     pub name: String,
     pub codepage: u16,
     pub references: usize,
+    pub reference_info: Vec<ReferenceInfo>,
     pub modules: Vec<Module>,
     pub(crate) count_position: usize,
     pub(crate) references_start: usize,
@@ -88,10 +99,12 @@ impl<'a> Reader<'a> {
         }
         Ok(data)
     }
-    fn name_ref(&mut self) -> Result<()> {
-        self.record(0x0016)?;
-        self.record(0x003e)?;
-        Ok(())
+    fn name_ref(&mut self, cp: u16) -> Result<Option<String>> {
+        let ansi = self.record(0x0016)?;
+        let wide = self.record(0x003e)?;
+        // Do not change historical read support for noncanonical reference names.
+        let name = utf16(wide).ok().filter(|n| !n.is_empty());
+        Ok(name.or_else(|| decode(ansi, cp).ok().filter(|n| !n.is_empty())))
     }
 }
 
@@ -131,6 +144,7 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
     }
     let references_start = r.pos;
     let mut references = 0usize;
+    let mut reference_info = Vec::new();
     let mut has_forms_reference = false;
     // MS-OVBA 2.3.4.2.2.3, OriginalTypeLib GUID for Microsoft Forms 2.0.
     const FORMS_TYPELIB: [u8; 16] = [
@@ -141,44 +155,69 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
         if references >= 4096 {
             return Err(Error::format("too many references"));
         }
-        if r.peek()? == 0x16 {
-            r.name_ref()?;
-        }
-        if r.peek()? == 0x33 {
-            r.record(0x33)?;
-        }
-        match r.u16()? {
+        let start = r.pos;
+        let name = if r.peek()? == 0x16 {
+            r.name_ref(codepage)?
+        } else {
+            None
+        };
+        let original = if r.peek()? == 0x33 {
+            Some(r.record(0x33)?)
+        } else {
+            None
+        };
+        let mut is_forms_control = false;
+        let (kind, libid) = match r.u16()? {
             0x0d => {
                 r.u32()?;
-                r.sized()?;
+                let id = r.sized()?;
                 r.take(6)?;
+                (
+                    if original.is_none() {
+                        "registered"
+                    } else {
+                        "other"
+                    },
+                    id,
+                )
             }
             0x0e => {
                 r.u32()?;
-                r.sized()?;
+                let id = r.sized()?;
                 r.sized()?;
                 r.take(6)?;
+                ("project", id)
             }
             0x2f => {
                 r.u32()?;
-                r.sized()?;
+                let id = r.sized()?;
                 r.take(6)?;
                 if r.peek()? == 0x16 {
-                    r.name_ref()?;
+                    r.name_ref(codepage)?;
                 }
                 r.id(0x30)?;
                 r.u32()?;
                 r.sized()?;
-                r.take(6)?; // Reserved4 and Reserved5
-                has_forms_reference |= r.take(16)? == FORMS_TYPELIB;
-                r.take(4)?; // Cookie
+                r.take(6)?;
+                is_forms_control = r.take(16)? == FORMS_TYPELIB;
+                has_forms_reference |= is_forms_control;
+                r.take(4)?;
+                ("control", original.unwrap_or(id))
             }
             other => {
                 return Err(Error::format(format!(
                     "unsupported reference record {other:#06x}"
                 )));
             }
-        }
+        };
+        reference_info.push(ReferenceInfo {
+            name,
+            kind,
+            libid: decode(libid, codepage).ok(),
+            is_forms_control,
+            start,
+            end: r.pos,
+        });
         references += 1;
     }
     let references_end = r.pos;
@@ -263,6 +302,7 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
         name,
         codepage,
         references,
+        reference_info,
         modules,
         count_position,
         references_start,

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0-alpha.1 — 2026-12-29
+
+- Create experimental APC/SWP directly from BAS/CLS sources and the creation manifest; empirically observed empty signature envelope, no host test.
+- Inspect/extract/replace source in canonical unsigned XLSM/DOCM/PPTM ZIP packages; verify unchanged part payloads and refuse unsafe/ambiguous archives.
+- List, add and remove named registered references; copy a compatible donor reference block (including supported MSForms control) only into an empty-reference target.
+- Batch structural validation and independent SWP creation with per-file failures, plus an optional Tk GUI preview calling the Rust CLI.
+- Add native compatibility matrix and release acceptance checklist; native host, native Rust GUI and reproducibility gates are pending.
+
 ## 0.5.0-alpha.1 — 2026-12-29
 
 - Add create-project: generate a raw Win64 MS-OVBA CFB from a strict manifest and UTF-8 BAS/CLS sources, no existing macro needed.

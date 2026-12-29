@@ -1,11 +1,14 @@
 #![forbid(unsafe_code)]
+pub mod batch;
 pub mod classfile;
 pub mod compression;
 pub mod create;
 pub mod dir;
 pub mod forms;
 pub mod manifest;
+pub mod office;
 pub mod rebuild;
+pub mod references;
 pub mod structure;
 pub mod vbeform;
 

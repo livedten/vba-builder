@@ -2,9 +2,11 @@
 
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Status: 0.5.0-alpha.1 — experimental template-free raw VBA creation and template-based serialization, not a VBA compiler.**
+**Status: 0.6.0-alpha.1 — experimental SWP creation, Office package adapter, references and batch tools, not a VBA compiler.**
 
 ## Current scope
+
+- Experimental template-free SWP generation, existing XLSM/DOCM/PPTM package inspection, extraction and module source replacement, explicit reference editing/copy, batch creation/validation and optional Tk GUI preview. See [workflows](docs/WORKFLOWS.md) and [host compatibility matrix](docs/COMPATIBILITY.md).
 
 - Create a raw VBA CFB from a TOML manifest and multiple BAS/CLS files, without an existing macro; optional explicitly declared registered type-library references. See [creation guide](docs/CREATE.md).
 
@@ -26,7 +28,7 @@ An open-source Rust toolkit for inspecting, extracting and eventually rebuilding
 - Encode MS-OVBA data, invalidate version-dependent caches and verify output by reading it back.
 - Preserve all other streams, including designer data, byte-for-byte; refuse protected projects and unrecognized signature streams.
 
-The legacy flat extract command exports class, document and form code only. Manifest exports use conventional class envelopes where supported; forms and documents remain **code-only**, without importable designer definitions or FRX resources. ZIP-based Office documents, editable designer resources, automatic reference insertion into existing projects and renaming of designer modules, template-free SWP generation, COM validation and GUI are not available in this alpha. A serialized SWP is not a host-validated macro. Synthetic fixtures are not usable host macros.
+The legacy flat extract command exports class, document and form code only. Manifest exports use conventional class envelopes where supported; forms and documents remain **code-only**, without importable designer definitions or FRX resources. Editable designer resources, automatic host reference resolution, control-reference synthesis without a compatible donor, structural Office document edits, renaming designer modules, COM validation and a native Rust GUI are not available in this alpha. A serialized SWP is not a host-validated macro. Synthetic fixtures are not usable host macros.
 
 ## Build
 

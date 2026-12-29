@@ -1,0 +1,103 @@
+# Combined alpha workflows
+
+All operations below are offline serialization and structural checking, not VBA
+compilation or native host execution. Use new output paths, and keep a known-good
+original. See COMPATIBILITY.md for the real-host test gate.
+
+## Create SOLIDWORKS APC/SWP from scratch
+
+```powershell
+vba-builder create-swp project.toml MyMacro.swp
+vba-builder validate MyMacro.swp
+```
+
+The same BAS/CLS manifest documented in CREATE.md is used. The generator creates
+the observed APC hierarchy, cache-free VBA metadata, and the known empty signature
+marker. It does not copy an existing macro, does not create a digital signature,
+and does not automatically infer SOLIDWORKS type libraries. This envelope is an
+empirical experimental implementation, not a documented SWP writer or proof
+that SOLIDWORKS will open the file. Production acceptance is pending.
+
+### Multiple forms and libraries
+
+For a target with **no** references, copy a compatible donor's reference block:
+
+```powershell
+vba-builder copy-references MyMacro.swp CompatibleDonor.swp MyMacroRefs.swp
+vba-builder add-vbe-form MyMacroRefs.swp Settings.frm Settings.frx 1251 MyMacroForm.swp
+vba-builder add-vbe-form MyMacroForm.swp Dialog.frm Dialog.frx 1251 MyMacroTwoForms.swp
+```
+
+The donor must use the exact same platform and code page; only registered
+libraries and at most one Microsoft Forms control reference are supported.
+No donor module, source text, designer object or protection data is copied by
+copy-references. The reference block may contain local paths; those are not
+resolved, and the donor's reference metadata is copied exactly. Use a donor
+you trust from the same intended host. The forms must be compatible native-style
+FRM/FRX pairs. A native VBE import test remains necessary.
+
+For individual registered references, write a reference TOML (same fields as an
+entry in a creation manifest, without the [[references]] heading), then:
+
+```powershell
+vba-builder list-references MyMacroRefs.swp
+vba-builder add-reference MyMacroRefs.swp library.toml Added.swp
+vba-builder remove-reference Added.swp ExampleLibrary Removed.swp
+```
+
+Control/project reference removal and common built-in reference removal are
+refused. These commands do not update referencing VBA statements, resolve
+installed libraries or validate host compilation.
+
+## Office adapter
+
+```powershell
+vba-builder office-inspect Workbook.xlsm
+vba-builder office-extract Workbook.xlsm vbaProject.bin
+vba-builder office-replace Workbook.xlsm Main Main.bas WorkbookNew.xlsm
+```
+
+Also supported experimentally: canonical macro-enabled Word .docm and
+PowerPoint .pptm. The adapter checks the canonical main/VBA relationships and
+content types; it extracts the exact VBA part or rebuilds an existing
+standard/class/form code module, without changing the component set.
+All unchanged package part payloads are SHA-256 verified; ZIP directory layout
+and metadata are not promised byte-identical. No Office document module edits,
+new host documents, macro-enabled conversion, relationship restructuring,
+automatic reference binding or supplemental-data regeneration.
+Conservative limits: ZIP32 only, deflate/store only, at most 4096 entries,
+128 MiB compressed and 512 MiB expanded total; ambiguous, signed, encrypted,
+noncanonical and unsafe archives are refused. XML namespace declarations and
+flat relationship/content-type records must use the supported canonical layout.
+Office acceptance is pending.
+
+## Batch processing
+
+```powershell
+vba-builder batch-validate C:\Macros
+vba-builder batch-create-swp C:\Projects C:\NewMacros
+```
+
+Validation scans immediate regular .bin/.swp/.xlsm/.docm/.pptm files; no recursion,
+no macro execution. Creation looks for project.toml in each immediate project
+subdirectory and creates one experimental SWP per folder in a new output
+directory. Each file is independently verified. An error in one project does not
+discard previously verified outputs; the command identifies failures and exits
+nonzero. Existing output directories are refused.
+
+## Optional GUI preview
+
+The optional Python 3/Tkinter front end calls the native Rust CLI without a
+shell. It uses no additional Python libraries and never runs VBA. In CI
+packages, extract the archive and run from the extracted directory:
+
+```powershell
+python vba_builder_gui.py
+```
+
+On Linux/macOS, use python3 and install your distribution's Tk support if
+necessary. The GUI can be pointed to an alternate CLI with --cli. It provides
+file selectors, explicit output paths and a result log for the common
+operations. CLI command mapping is tested headlessly; native GUI rendering and
+interactive workflows still require desktop testing. This is a lightweight
+preview, not the planned native Rust GUI.

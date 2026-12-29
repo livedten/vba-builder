@@ -4,7 +4,7 @@ The create-project command creates a new host-neutral CFB vbaProject.bin using
 the version-independent structures described in
 [MS-OVBA](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ovba/)
 and [MS-CFB](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-cfb/).
-It is not a VBA compiler, SWP/APC generator or Office document generator.
+This command is not a VBA compiler or Office document generator. A separate experimental create-swp command uses the same manifest and creates the observed APC envelope (see WORKFLOWS.md).
 A structurally readable file is not proof of native VBE compatibility.
 
 ## Example
@@ -64,6 +64,4 @@ stream and reparses the metadata and exact source text. Unsupported schema,
 identities, encodings, symlinks in the source layout and existing output
 files are refused. Only a .bin output filename is accepted.
 
-The next milestone is a separately validated SOLIDWORKS APC/SWP envelope.
-The binary produced here must not be renamed to .swp and treated as a
-working macro. Real SOLIDWORKS and Office VBE acceptance remains pending.
+Separate create-swp output is experimental; a raw binary produced with create-project must not be renamed to .swp and treated as a working macro. Real SOLIDWORKS and Office VBE acceptance remains pending.

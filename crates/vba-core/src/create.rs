@@ -40,14 +40,14 @@ enum ModuleKind {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Reference {
-    name: String,
-    guid: String,
-    major: u16,
-    minor: u16,
-    lcid: u32,
-    path: String,
-    description: String,
+pub(crate) struct Reference {
+    pub(crate) name: String,
+    pub(crate) guid: String,
+    pub(crate) major: u16,
+    pub(crate) minor: u16,
+    pub(crate) lcid: u32,
+    pub(crate) path: String,
+    pub(crate) description: String,
 }
 
 #[derive(Debug)]
@@ -57,7 +57,7 @@ pub struct Report {
     pub bytes: usize,
 }
 
-fn guid(value: &str) -> Result<String> {
+pub(crate) fn guid(value: &str) -> Result<String> {
     if value.len() != 36
         || !value.bytes().enumerate().all(|(i, b)| {
             if matches!(i, 8 | 13 | 18 | 23) {
@@ -121,6 +121,37 @@ fn protection(id: &str, data: &[u8], seed: u8) -> String {
     result.iter().map(|b| format!("{b:02X}")).collect()
 }
 
+pub(crate) fn registered_reference(r: &Reference, cp: u16) -> Result<Vec<u8>> {
+    portable_name(&r.name)?;
+    let id = guid(&r.guid)?;
+    let mut out = Vec::new();
+    if r.path.is_empty()
+        || r.description.is_empty()
+        || [&r.path, &r.description]
+            .iter()
+            .any(|s| s.chars().any(|c| c == '#' || c.is_control()))
+        || encode(&r.description, cp)?.len() > 255
+    {
+        return Err(Error::format(
+            "invalid registered reference path or description",
+        ));
+    }
+    let libid = encode(
+        &format!(
+            "*\\G{id}#{:X}.{:X}#{:X}#{}#{}",
+            r.major, r.minor, r.lcid, r.path, r.description
+        ),
+        cp,
+    )?;
+    record(&mut out, 0x16, r.name.as_bytes());
+    record(&mut out, 0x3e, &unicode(&r.name));
+    let mut payload = (libid.len() as u32).to_le_bytes().to_vec();
+    payload.extend(libid);
+    payload.extend([0; 6]);
+    record(&mut out, 0x0d, &payload);
+    Ok(out)
+}
+
 fn directory(m: &Manifest, names: &[(String, Kind)]) -> Result<Vec<u8>> {
     let mut d = Vec::new();
     record(&mut d, 1, &3u32.to_le_bytes()); // PROJECTSYSKIND: Win64
@@ -154,30 +185,7 @@ fn directory(m: &Manifest, names: &[(String, Kind)]) -> Result<Vec<u8>> {
                 "duplicate reference name or type library identity",
             ));
         }
-        if r.path.is_empty()
-            || r.description.is_empty()
-            || [&r.path, &r.description]
-                .iter()
-                .any(|s| s.chars().any(|c| c == '#' || c.is_control()))
-            || encode(&r.description, m.code_page)?.len() > 255
-        {
-            return Err(Error::format(
-                "invalid registered reference path or description",
-            ));
-        }
-        let libid = encode(
-            &format!(
-                "*\\G{id}#{:X}.{:X}#{:X}#{}#{}",
-                r.major, r.minor, r.lcid, r.path, r.description
-            ),
-            m.code_page,
-        )?;
-        record(&mut d, 0x16, r.name.as_bytes());
-        record(&mut d, 0x3e, &unicode(&r.name));
-        let mut payload = (libid.len() as u32).to_le_bytes().to_vec();
-        payload.extend(libid);
-        payload.extend([0; 6]);
-        record(&mut d, 0x0d, &payload);
+        d.extend(registered_reference(r, m.code_page)?);
     }
     record(&mut d, 0x0f, &(names.len() as u16).to_le_bytes());
     record(&mut d, 0x13, &0xffffu16.to_le_bytes());
@@ -206,15 +214,28 @@ fn project_text(m: &Manifest, id: &str, names: &[(String, Kind)]) -> String {
 /// Create a raw .bin file from UTF-8 BAS/CLS sources and an explicit manifest.
 /// No compile, reference binding, or host acceptance is implied.
 pub fn build(manifest: &Path, output: &Path) -> Result<Report> {
+    build_format(manifest, output, false)
+}
+
+/// Experimentally create the observed SOLIDWORKS APC envelope, without any template.
+/// The wrapper is empirical, not a proof of native host compatibility.
+pub fn build_swp(manifest: &Path, output: &Path) -> Result<Report> {
+    build_format(manifest, output, true)
+}
+
+fn build_format(manifest: &Path, output: &Path, swp: bool) -> Result<Report> {
+    let extension = if swp { "swp" } else { "bin" };
     if !output
         .extension()
         .and_then(|s| s.to_str())
-        .is_some_and(|s| s.eq_ignore_ascii_case("bin"))
+        .is_some_and(|s| s.eq_ignore_ascii_case(extension))
     {
-        return Err(Error::format(
-            "new raw VBA project must have .bin extension, not .swp",
-        ));
+        return Err(Error::format(format!(
+            "new output must have .{extension} extension"
+        )));
     }
+    let parent = Path::new(if swp { "/apc/The VBA Project" } else { "/" });
+    let storage = parent.join("VBA");
     file(manifest)?;
     let m: Manifest = toml::from_str(
         &String::from_utf8(rebuild::load(manifest, 1024 * 1024)?)
@@ -270,32 +291,35 @@ pub fn build(manifest: &Path, output: &Path) -> Result<Report> {
         if total > MAX_PROJECT {
             return Err(Error::format("project source size limit exceeded"));
         }
-        streams.insert(
-            Path::new("/VBA").join(&spec.name),
-            compression::compress(&encoded)?,
-        );
+        streams.insert(storage.join(&spec.name), compression::compress(&encoded)?);
         names.push((spec.name.clone(), kind));
         texts.push(text);
     }
     streams.insert(
-        "/VBA/dir".into(),
+        storage.join("dir"),
         compression::compress(&directory(&m, &names)?)?,
     );
     streams.insert(
-        "/VBA/_VBA_PROJECT".into(),
+        storage.join("_VBA_PROJECT"),
         vec![0xcc, 0x61, 0xff, 0xff, 0, 1, 0],
     );
     streams.insert(
-        "/PROJECT".into(),
+        parent.join("PROJECT"),
         encode(&project_text(&m, &id, &names), m.code_page)?,
     );
     let map_names: Vec<_> = names.iter().map(|(name, _)| name.clone()).collect();
-    streams.insert("/PROJECTwm".into(), name_map(&map_names, m.code_page)?);
+    streams.insert(parent.join("PROJECTwm"), name_map(&map_names, m.code_page)?);
+    if swp {
+        streams.insert(
+            parent.join("VBA Project Signature"),
+            vec![0xcd, 1, 4, 0, 0, 0, 0, 0, 0, 0],
+        );
+    }
     if streams.values().any(|v| v.len() as u64 > MAX_STREAM) {
         return Err(Error::format("generated stream exceeds limit"));
     }
     let mut c = cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new()))?;
-    c.create_storage("/VBA")?;
+    c.create_storage_all(&storage)?;
     for (path, data) in &streams {
         c.create_stream(path)?.write_all(data)?;
     }
@@ -306,7 +330,8 @@ pub fn build(manifest: &Path, output: &Path) -> Result<Report> {
     }
     let mut c = cfb::CompoundFile::open(Cursor::new(&bytes))?;
     let p = inspect_container(&mut c)?;
-    if p.directory.name != m.name
+    if p.storage != storage
+        || p.directory.name != m.name
         || p.directory.codepage != m.code_page
         || p.directory.system_kind != 3
         || p.directory.references != m.references.len()

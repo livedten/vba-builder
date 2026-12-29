@@ -350,26 +350,31 @@ fn run(
 
 /// Replace the code of one existing standard, class or form module.
 pub fn replace(template: &Path, module: &str, source: &Path, output: &Path) -> Result<Report> {
-    run(template, output, |p| {
-        let i = p
-            .sources
-            .iter()
-            .position(|s| {
-                s.name.eq_ignore_ascii_case(module)
-                    || s.name.to_lowercase() == module.to_lowercase()
-            })
-            .ok_or_else(|| Error::format("module not found"))?;
-        if !matches!(p.sources[i].kind, Kind::Standard | Kind::Class | Kind::Form) {
-            return Err(Error::format("editing this module kind is not supported"));
-        }
-        let text = text_input(source)?;
-        let text = if p.sources[i].kind == Kind::Class && text.starts_with("VERSION ") {
-            crate::classfile::parse(&text, &p.sources[i].name)?
-        } else {
-            text
-        };
-        Ok(BTreeMap::from([(i, text)]))
-    })
+    run(template, output, |p| replacement(p, module, source))
+}
+
+pub(crate) fn replacement(
+    p: &Project,
+    module: &str,
+    source: &Path,
+) -> Result<BTreeMap<usize, String>> {
+    let i = p
+        .sources
+        .iter()
+        .position(|s| {
+            s.name.eq_ignore_ascii_case(module) || s.name.to_lowercase() == module.to_lowercase()
+        })
+        .ok_or_else(|| Error::format("module not found"))?;
+    if !matches!(p.sources[i].kind, Kind::Standard | Kind::Class | Kind::Form) {
+        return Err(Error::format("editing this module kind is not supported"));
+    }
+    let text = text_input(source)?;
+    let text = if p.sources[i].kind == Kind::Class && text.starts_with("VERSION ") {
+        crate::classfile::parse(&text, &p.sources[i].name)?
+    } else {
+        text
+    };
+    Ok(BTreeMap::from([(i, text)]))
 }
 
 /// Replace a class from a full VBE .cls file using the explicit input encoding.

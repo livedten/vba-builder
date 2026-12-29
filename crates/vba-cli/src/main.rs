@@ -3,7 +3,7 @@ use std::{env, path::Path, process::ExitCode};
 
 fn help() {
     println!(
-        "VBA Builder {}\n\nUSAGE:\n  vba-builder create-project <manifest.toml> <new.bin>\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder remove-form <template> <name> <new-output>\n  vba-builder add-form <template> <donor> <name> <new-output>\n  vba-builder add-vbe-form <template> <form.frm> <form.frx> <code-page> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n  vba-builder export-project <template> <new-directory>\n  vba-builder build-project <template> <project-directory> <new-output>\n  vba-builder export-class <template> <name> <new.cls> [--native]\n  vba-builder add-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder replace-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder export-form <template> <name> <new-directory>\n  vba-builder verify-form <template> <name> <snapshot-directory>\n  vba-builder export-vbe-form <template> <name> <new-directory>\n  vba-builder verify-vbe-form <form.frm> <form.frx> <code-page>\n  vba-builder extract-vbe-form-code <form.frm> <form.frx> <code-page> <new-code-file>\n  vba-builder replace-vbe-form <template> <name> <form.frm> <form.frx> <new-output>\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
+        "VBA Builder {}\n\nUSAGE:\n  vba-builder create-project <manifest.toml> <new.bin>\n  vba-builder create-swp <manifest.toml> <new.swp>\n  vba-builder office-inspect <file.xlsm|docm|pptm>\n  vba-builder office-extract <file> <new.bin>\n  vba-builder office-replace <file> <module> <source> <new-file>\n  vba-builder list-references <file>\n  vba-builder add-reference <template> <reference.toml> <new-output>\n  vba-builder remove-reference <template> <name> <new-output>\n  vba-builder copy-references <template> <donor> <new-output>\n  vba-builder batch-validate <directory>\n  vba-builder batch-create-swp <projects-directory> <new-output-directory>\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder remove-form <template> <name> <new-output>\n  vba-builder add-form <template> <donor> <name> <new-output>\n  vba-builder add-vbe-form <template> <form.frm> <form.frx> <code-page> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n  vba-builder export-project <template> <new-directory>\n  vba-builder build-project <template> <project-directory> <new-output>\n  vba-builder export-class <template> <name> <new.cls> [--native]\n  vba-builder add-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder replace-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder export-form <template> <name> <new-directory>\n  vba-builder verify-form <template> <name> <snapshot-directory>\n  vba-builder export-vbe-form <template> <name> <new-directory>\n  vba-builder verify-vbe-form <form.frm> <form.frx> <code-page>\n  vba-builder extract-vbe-form-code <form.frm> <form.frx> <code-page> <new-code-file>\n  vba-builder replace-vbe-form <template> <name> <form.frm> <form.frx> <new-output>\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -14,15 +14,97 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     match (cmd, args.len()) {
         ("--version" | "-V", 1) => println!("vba-builder {}", env!("CARGO_PKG_VERSION")),
         ("--help" | "-h" | "help", 1) | ("", 0) => help(),
-        ("create-project", 3) => {
-            let report = vba_core::create::build(Path::new(&args[1]), Path::new(&args[2]))?;
+        ("create-project" | "create-swp", 3) => {
+            let build = if cmd == "create-swp" {
+                vba_core::create::build_swp
+            } else {
+                vba_core::create::build
+            };
+            let report = build(Path::new(&args[1]), Path::new(&args[2]))?;
             println!(
-                "Created raw VBA CFB: {} modules, {} registered references, {} bytes. No host wrapper or compilation; native host testing is required.",
+                "Created experimental VBA container: {} modules, {} registered references, {} bytes. No compilation; native host testing is required.",
                 report.modules, report.references, report.bytes
             );
         }
-        ("inspect" | "validate", 2) => {
-            let project = vba_core::inspect(Path::new(&args[1]))?;
+        ("office-extract", 3) => {
+            vba_core::office::extract(Path::new(&args[1]), Path::new(&args[2]))?;
+            println!("Extracted exact embedded VBA part; no host test performed.");
+        }
+        ("office-replace", 5) => {
+            let r = vba_core::office::replace(
+                Path::new(&args[1]),
+                args[2].to_str().ok_or("module name must be Unicode")?,
+                Path::new(&args[3]),
+                Path::new(&args[4]),
+            )?;
+            println!(
+                "Rebuilt embedded VBA: {} modules ({} changed). Other Office part payloads verified; host test required.",
+                r.modules, r.changed
+            );
+        }
+        ("list-references", 2) => {
+            let p = vba_core::inspect(Path::new(&args[1]))?;
+            for r in p.directory.reference_info {
+                println!("{:?} [{}] {:?}", r.name, r.kind, r.libid);
+            }
+        }
+        ("copy-references", 4) => {
+            let count = vba_core::references::copy(
+                Path::new(&args[1]),
+                Path::new(&args[2]),
+                Path::new(&args[3]),
+            )?;
+            println!(
+                "Copied {count} compatible reference records; native binding is not verified."
+            );
+        }
+        ("add-reference" | "remove-reference", 4) => {
+            let count = if cmd == "add-reference" {
+                vba_core::references::add(
+                    Path::new(&args[1]),
+                    Path::new(&args[2]),
+                    Path::new(&args[3]),
+                )?
+            } else {
+                vba_core::references::remove(
+                    Path::new(&args[1]),
+                    args[2].to_str().ok_or("reference name must be Unicode")?,
+                    Path::new(&args[3]),
+                )?
+            };
+            println!("Serialized {count} references; reference binding and host tests required.");
+        }
+        ("batch-validate", 2) | ("batch-create-swp", 3) => {
+            let entries = if cmd == "batch-validate" {
+                vba_core::batch::validate(Path::new(&args[1]))?
+            } else {
+                vba_core::batch::create_swp(Path::new(&args[1]), Path::new(&args[2]))?
+            };
+            let mut failed = 0;
+            for entry in &entries {
+                match &entry.result {
+                    Ok(n) => println!("OK {:?}: {n} source modules", entry.path),
+                    Err(e) => {
+                        failed += 1;
+                        println!("ERROR {:?}: {e}", entry.path);
+                    }
+                }
+            }
+            println!(
+                "{} files: {} successful, {failed} failed; structural validation only.",
+                entries.len(),
+                entries.len() - failed
+            );
+            if failed != 0 {
+                return Err("batch contains invalid files".into());
+            }
+        }
+        ("inspect" | "validate" | "office-inspect", 2) => {
+            let project = if cmd == "office-inspect" {
+                vba_core::office::inspect(Path::new(&args[1]))?
+            } else {
+                vba_core::inspect(Path::new(&args[1]))?
+            };
             if cmd == "validate" {
                 println!(
                     "OK: readable VBA metadata and {} source module(s); no syntax or host validation performed.",

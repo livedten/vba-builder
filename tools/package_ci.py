@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tarfile
 import tomllib
 import zipfile
@@ -24,6 +25,7 @@ def command(*args: str) -> str:
 
 
 def package() -> None:
+    subprocess.check_call([sys.executable, "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py"], cwd=ROOT)
     version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))[
         "workspace"
     ]["package"]["version"]
@@ -49,6 +51,10 @@ def package() -> None:
             0o644,
         ),
         "README.md": ((ROOT / "README.md").read_bytes(), 0o644),
+        "vba_builder_gui.py": ((ROOT / "tools/vba_builder_gui.py").read_bytes(), 0o644),
+        "WORKFLOWS.md": ((ROOT / "docs/WORKFLOWS.md").read_bytes(), 0o644),
+        "CREATE.md": ((ROOT / "docs/CREATE.md").read_bytes(), 0o644),
+        "COMPATIBILITY.md": ((ROOT / "docs/COMPATIBILITY.md").read_bytes(), 0o644),
         "BUILD-INFO.txt": (
             (
                 f"Version: {version}\nTarget: {target}\nCommit: {commit}\n"

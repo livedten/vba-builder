@@ -1513,3 +1513,260 @@ fn create_rejects_source_symlink() {
     assert!(vba_core::create::build(&manifest, &output).is_err());
     assert!(!output.exists());
 }
+
+#[test]
+fn create_swp_with_empirical_apc_wrapper() {
+    let temp = Temp::new();
+    let manifest = create_fixture(&temp, CREATE_MANIFEST);
+    let output = temp.0.join("new.swp");
+    vba_core::create::build_swp(&manifest, &output).unwrap();
+    let p = inspect(&output).unwrap();
+    assert_eq!(p.storage, PathBuf::from("/apc/The VBA Project/VBA"));
+    assert_eq!(p.sources.len(), 2);
+    let c = cfb::open(&output).unwrap();
+    assert_eq!(c.walk().filter(|e| e.is_stream()).count(), 7);
+    drop(c);
+    let rebuilt = temp.0.join("rebuilt.swp");
+    rebuild::replace(&output, "Main", &temp.0.join("modules/Main.bas"), &rebuilt).unwrap();
+    assert_eq!(inspect(&rebuilt).unwrap().sources.len(), 2);
+    assert!(vba_core::create::build_swp(&manifest, &temp.0.join("wrong.bin")).is_err());
+    assert!(vba_core::create::build_swp(&manifest, &output).is_err());
+}
+
+fn office_fixture(
+    path: &std::path::Path,
+    raw: &[u8],
+    variant: &str,
+    extra: Option<&str>,
+    target: &str,
+) {
+    use zip::write::SimpleFileOptions;
+    let (main, rels, vba, mime) = match variant {
+        "xlsm" => (
+            "xl/workbook.xml",
+            "xl/_rels/workbook.xml.rels",
+            "xl/vbaProject.bin",
+            "application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+        ),
+        "docm" => (
+            "word/document.xml",
+            "word/_rels/document.xml.rels",
+            "word/vbaProject.bin",
+            "application/vnd.ms-word.document.macroEnabled.main+xml",
+        ),
+        "pptm" => (
+            "ppt/presentation.xml",
+            "ppt/_rels/presentation.xml.rels",
+            "ppt/vbaProject.bin",
+            "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml",
+        ),
+        _ => panic!("unsupported test variant"),
+    };
+    let types = format!(
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"bin\" ContentType=\"application/vnd.ms-office.vbaProject\"/><Override PartName=\"/{main}\" ContentType=\"{mime}\"/></Types>"
+    );
+    let root = format!(
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"{main}\"/></Relationships>"
+    );
+    let project = format!(
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r2\" Type=\"http://schemas.microsoft.com/office/2006/relationships/vbaProject\" Target=\"{target}\"/></Relationships>"
+    );
+    let mut w = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    w.set_comment("Synthetic test package");
+    for (name, data) in [
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", root.as_bytes()),
+        (main, b"<synthetic/>"),
+        (rels, project.as_bytes()),
+        (vba, raw),
+        ("docProps/test.xml", b"<unchanged/>"),
+    ] {
+        w.start_file(
+            name,
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
+        )
+        .unwrap();
+        w.write_all(data).unwrap();
+    }
+    if let Some(extra) = extra {
+        w.start_file(extra, SimpleFileOptions::default()).unwrap();
+        w.write_all(b"synthetic extra").unwrap();
+    }
+    w.finish().unwrap();
+}
+
+#[test]
+fn office_all_canonical_hosts_roundtrip() {
+    use std::io::Read;
+    let temp = Temp::new();
+    let m = create_fixture(&temp, CREATE_MANIFEST);
+    let raw = temp.0.join("raw.bin");
+    vba_core::create::build(&m, &raw).unwrap();
+    let raw = fs::read(raw).unwrap();
+    let source = temp.0.join("Main.bas");
+    fs::write(
+        &source,
+        "Attribute VB_Name = \"Main\"\nOption Explicit\n' Изменение\n",
+    )
+    .unwrap();
+    for variant in ["xlsm", "docm", "pptm"] {
+        let input = temp.0.join(format!("test.{variant}"));
+        let output = temp.0.join(format!("new.{variant}"));
+        let extracted = temp.0.join(format!("{variant}.bin"));
+        office_fixture(&input, &raw, variant, None, "vbaProject.bin");
+        let before = fs::read(&input).unwrap();
+        assert_eq!(vba_core::office::inspect(&input).unwrap().sources.len(), 2);
+        vba_core::office::extract(&input, &extracted).unwrap();
+        assert_eq!(fs::read(&extracted).unwrap(), raw);
+        let r = vba_core::office::replace(&input, "Main", &source, &output).unwrap();
+        assert_eq!(r.changed, 1);
+        assert!(
+            vba_core::office::inspect(&output).unwrap().sources[0]
+                .text
+                .contains("Изменение")
+        );
+        let mut z = zip::ZipArchive::new(fs::File::open(&output).unwrap()).unwrap();
+        let mut text = String::new();
+        z.by_name("docProps/test.xml")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "<unchanged/>");
+        assert!(vba_core::office::replace(&input, "Main", &source, &output).is_err());
+        assert_eq!(fs::read(&input).unwrap(), before);
+    }
+}
+
+#[test]
+fn office_rejects_signed_ambiguous_malformed_packages() {
+    let temp = Temp::new();
+    let m = create_fixture(&temp, CREATE_MANIFEST);
+    let raw = temp.0.join("raw.bin");
+    vba_core::create::build(&m, &raw).unwrap();
+    let raw = fs::read(raw).unwrap();
+    let input = temp.0.join("bad.xlsm");
+    let output = temp.0.join("new.xlsm");
+    for (extra, target) in [
+        (Some("_xmlsignatures/sig1.xml"), "vbaProject.bin"),
+        (Some("XL/VBAPROJECT.BIN"), "vbaProject.bin"),
+        (Some("../bad"), "vbaProject.bin"),
+        (None, "https://example.invalid/vbaProject.bin"),
+        (None, "../vbaProject.bin"),
+    ] {
+        office_fixture(&input, &raw, "xlsm", extra, target);
+        assert!(vba_core::office::inspect(&input).is_err());
+        assert!(
+            vba_core::office::replace(&input, "Main", &temp.0.join("modules/Main.bas"), &output)
+                .is_err()
+        );
+        assert!(!output.exists());
+    }
+}
+
+#[test]
+fn registered_reference_add_remove_preserves_source() {
+    let temp = Temp::new();
+    let m = create_fixture(&temp, CREATE_MANIFEST);
+    let raw = temp.0.join("raw.bin");
+    vba_core::create::build(&m, &raw).unwrap();
+    let spec = temp.0.join("reference.toml");
+    fs::write(&spec, CREATE_REFERENCE.replace("[[references]]", "")).unwrap();
+    let added = temp.0.join("added.bin");
+    let removed = temp.0.join("removed.bin");
+    assert_eq!(vba_core::references::add(&raw, &spec, &added).unwrap(), 1);
+    let p = inspect(&added).unwrap();
+    assert_eq!(p.directory.reference_info[0].kind, "registered");
+    assert_eq!(
+        p.directory.reference_info[0].name.as_deref(),
+        Some("ExampleLibrary")
+    );
+    assert!(
+        p.directory.reference_info[0]
+            .libid
+            .as_ref()
+            .unwrap()
+            .contains("#A.B#409#")
+    );
+    assert!(vba_core::references::add(&added, &spec, &removed).is_err());
+    assert!(!removed.exists());
+    assert!(vba_core::references::remove(&added, "unknown", &removed).is_err());
+    assert_eq!(
+        vba_core::references::remove(&added, "ExampleLibrary", &removed).unwrap(),
+        0
+    );
+    assert_eq!(
+        inspect(&removed).unwrap().sources[0].text,
+        inspect(&raw).unwrap().sources[0].text
+    );
+}
+
+#[test]
+fn batch_validation_reports_each_file_and_skips_unrelated() {
+    let temp = Temp::new();
+    let m = create_fixture(&temp, CREATE_MANIFEST);
+    let good = temp.0.join("b.swp");
+    vba_core::create::build_swp(&m, &good).unwrap();
+    fs::write(temp.0.join("a.bin"), b"bad").unwrap();
+    fs::write(temp.0.join("ignored.txt"), b"ignored").unwrap();
+    let report = vba_core::batch::validate(&temp.0).unwrap();
+    assert_eq!(report.len(), 2);
+    assert!(report[0].result.is_err());
+    assert_eq!(report[1].result.as_ref().unwrap(), &2);
+}
+
+#[test]
+fn create_swp_copy_forms_reference_and_import_pair() {
+    let temp = Temp::new();
+    let donor = temp.0.join("donor.swp");
+    direct_form_fixture(&donor);
+    add_forms_control_reference(&donor, 3, true);
+    let pair = temp.0.join("pair");
+    vba_core::vbeform::export(&donor, "Dialog", &pair).unwrap();
+    let m = create_fixture(&temp, CREATE_MANIFEST);
+    let initial = temp.0.join("initial.swp");
+    vba_core::create::build_swp(&m, &initial).unwrap();
+    let with_refs = temp.0.join("references.swp");
+    assert_eq!(
+        vba_core::references::copy(&initial, &donor, &with_refs).unwrap(),
+        1
+    );
+    let p = inspect(&with_refs).unwrap();
+    assert!(p.directory.has_forms_reference);
+    assert_eq!(p.sources.len(), 2);
+    let final_path = temp.0.join("with-form.swp");
+    vba_core::vbeform::add(
+        &with_refs,
+        &pair.join("Dialog.frm"),
+        &pair.join("Dialog.frx"),
+        1251,
+        &final_path,
+    )
+    .unwrap();
+    assert_eq!(inspect(&final_path).unwrap().sources.len(), 3);
+    assert!(vba_core::references::copy(&with_refs, &donor, &temp.0.join("invalid.swp")).is_err());
+}
+
+#[test]
+fn batch_create_reports_partial_failure_without_overwriting() {
+    let temp = Temp::new();
+    let folder = temp.0.join("projects");
+    fs::create_dir(&folder).unwrap();
+    let a = folder.join("Alpha");
+    let b = folder.join("Beta");
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    for p in [&a, &b] {
+        fs::create_dir(p.join("modules")).unwrap();
+        fs::write(p.join("project.toml"), CREATE_MANIFEST).unwrap();
+        fs::write(p.join("modules/Main.bas"), "Attribute VB_Name = \"Main\"\n").unwrap();
+    }
+    fs::write(a.join("modules/Options.cls"), class_text("Options")).unwrap();
+    let output = temp.0.join("dist");
+    let result = vba_core::batch::create_swp(&folder, &output).unwrap();
+    assert_eq!(result.len(), 2);
+    assert!(result[0].result.is_ok());
+    assert!(result[1].result.is_err());
+    assert!(output.join("Alpha.swp").is_file());
+    assert!(!output.join("Beta.swp").exists());
+    assert!(vba_core::batch::create_swp(&folder, &output).is_err());
+}
