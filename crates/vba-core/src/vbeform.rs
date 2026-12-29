@@ -388,7 +388,9 @@ pub fn read(frm: &Path, frx: &Path, code_page: u16) -> Result<String> {
         || frm.file_stem() != frx.file_stem()
         || frm.extension().and_then(|n| n.to_str()) != Some("frm")
     {
-        return Err(Error::format("expected matching adjacent .frm and .frx files"));
+        return Err(Error::format(
+            "expected matching adjacent .frm and .frx files",
+        ));
     }
     let text = decode(&rebuild::load(frm, MAX_STREAM)?, code_page)?;
     let bytes = rebuild::load(frx, MAX_FILE)?;

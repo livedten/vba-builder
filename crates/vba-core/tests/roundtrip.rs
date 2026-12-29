@@ -666,7 +666,6 @@ fn designer_snapshot_requires_named_form_and_documented_streams() {
     assert!(!out.exists());
 }
 
-
 #[test]
 fn native_style_form_pair_roundtrip_and_guards() {
     use vba_core::vbeform;
