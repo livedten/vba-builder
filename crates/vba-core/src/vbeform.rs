@@ -426,6 +426,78 @@ pub fn extract_code(frm: &Path, frx: &Path, code_page: u16, output: &Path) -> Re
     rebuild::write_output(output, code.as_bytes())
 }
 
+/// Prepare a new designer from a supported adjacent FRM/FRX pair.
+pub(crate) fn prepare_import(
+    frm: &Path,
+    frx: &Path,
+    code_page: u16,
+    name: &str,
+) -> Result<forms::Snapshot> {
+    let (frame, mut resources) = read_pair(frm, frx, code_page)?;
+    if frame.name != name {
+        return Err(Error::format(
+            "FRM filename and internal form identity differ",
+        ));
+    }
+    let mut properties = frame.properties.clone();
+    properties.remove("OleObjectBlob");
+    // MS-OVBA 2.3.5.13 defines a default of zero for a newly initialized
+    // designer's save counter; the external pair does not carry this value.
+    properties.insert("TypeInfoVer".into(), "0".into());
+    let bytes = internal_frame(&frame.name, &properties, code_page)?;
+    resources
+        .create_stream(Path::new("/").join(FRAME))?
+        .write_all(&bytes)?;
+    forms::capture_storage(
+        &mut resources,
+        Path::new("/"),
+        name,
+        name,
+        code_page,
+        &frame.code,
+    )
+}
+
+fn internal_frame(name: &str, properties: &BTreeMap<String, String>, cp: u16) -> Result<Vec<u8>> {
+    let mut text = format!(
+        "VERSION 5.00\r\nBegin {{{}}} {} \r\n",
+        CLSID.to_ascii_uppercase(),
+        name
+    );
+    for key in [
+        "Caption",
+        "ClientHeight",
+        "ClientLeft",
+        "ClientTop",
+        "ClientWidth",
+        "ShowModal",
+        "StartUpPosition",
+        "TypeInfoVer",
+    ] {
+        if let Some(value) = properties.get(key) {
+            text.push_str(&format!("   {key:<16} =   {value}\r\n"));
+        }
+    }
+    text.push_str("End\r\n");
+    let encoded = classfile::encoded(&text, cp)?;
+    let checked = parse_frame(&decode(&encoded, cp)?)?;
+    if &checked.properties != properties || checked.name != name || !checked.code.is_empty() {
+        return Err(Error::format("VBFrame property verification failed"));
+    }
+    Ok(encoded)
+}
+
+/// Add a new UserForm directly from a conventional FRM/FRX pair to a compatible target.
+pub fn add(
+    template: &Path,
+    frm: &Path,
+    frx: &Path,
+    code_page: u16,
+    output: &Path,
+) -> Result<crate::structure::Report> {
+    crate::structure::add_vbe_form(template, frm, frx, code_page, output)
+}
+
 /// Replace an existing form's code and designer data with an adjacent FRM/FRX pair.
 /// This conservative operation requires the same logical resource topology and
 /// metadata. It does not create/remove controls' storage entries or new forms.
@@ -528,31 +600,7 @@ pub fn replace(
         properties.insert("TypeInfoVer".into(), value.clone());
     }
     if properties != old_frame.properties {
-        let mut text = format!(
-            "VERSION 5.00\r\nBegin {{{}}} {} \r\n",
-            CLSID.to_ascii_uppercase(),
-            frame.name
-        );
-        for key in [
-            "Caption",
-            "ClientHeight",
-            "ClientLeft",
-            "ClientTop",
-            "ClientWidth",
-            "ShowModal",
-            "StartUpPosition",
-            "TypeInfoVer",
-        ] {
-            if let Some(value) = properties.get(key) {
-                text.push_str(&format!("   {key:<16} =   {value}\r\n"));
-            }
-        }
-        text.push_str("End\r\n");
-        let encoded = classfile::encoded(&text, cp)?;
-        let checked = parse_frame(&decode(&encoded, cp)?)?;
-        if checked.properties != properties || checked.name != frame.name {
-            return Err(Error::format("VBFrame property verification failed"));
-        }
+        let encoded = internal_frame(&frame.name, &properties, cp)?;
         edits.insert(frame_path, encoded);
     }
     drop(source);

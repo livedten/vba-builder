@@ -79,14 +79,34 @@ pub(crate) fn snapshot_container<F: std::io::Read + std::io::Seek>(
         return Err(Error::format("designer is not a sibling storage"));
     }
     let root = root.path().to_path_buf();
+    capture_storage(
+        c,
+        &root,
+        &source.name,
+        stream,
+        p.directory.codepage,
+        &source.text,
+    )
+}
+
+/// Capture a logical designer, including the root entry. Physical root mini-stream
+/// length is allocation metadata, not a logical storage payload.
+pub(crate) fn capture_storage<F: std::io::Read + std::io::Seek>(
+    c: &mut cfb::CompoundFile<F>,
+    root: &Path,
+    module: &str,
+    stream: &str,
+    code_page: u16,
+    code: &str,
+) -> Result<Snapshot> {
     let mut raw = Vec::new();
-    for e in c.walk_storage(&root)? {
+    for e in c.walk_storage(root)? {
         if raw.len() >= MAX_ENTRIES {
             return Err(Error::format("designer entry limit exceeded"));
         }
         let rel = e
             .path()
-            .strip_prefix(&root)
+            .strip_prefix(root)
             .map_err(|_| Error::format("designer entry outside storage"))?;
         let path: Vec<String> = rel
             .iter()
@@ -105,7 +125,7 @@ pub(crate) fn snapshot_container<F: std::io::Read + std::io::Seek>(
             e.is_stream(),
             e.clsid().to_string(),
             e.state_bits(),
-            e.len(),
+            if e.is_stream() { e.len() } else { 0 },
         ));
     }
     raw.sort_by(|a, b| a.0.cmp(&b.0));
@@ -153,12 +173,12 @@ pub(crate) fn snapshot_container<F: std::io::Read + std::io::Seek>(
     Ok(Snapshot {
         designer: Designer {
             schema_version: 1,
-            module: source.name.clone(),
-            stream_name: stream.clone(),
-            code_page: p.directory.codepage,
+            module: module.to_owned(),
+            stream_name: stream.to_owned(),
+            code_page,
             entries,
         },
-        code: source.text.clone(),
+        code: code.to_owned(),
         blobs,
     })
 }

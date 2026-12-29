@@ -24,6 +24,7 @@ pub struct Directory {
     pub(crate) references_start: usize,
     pub(crate) references_end: usize,
     pub(crate) system_kind: u32,
+    pub has_forms_reference: bool,
     pub(crate) modules_start: usize,
     pub(crate) modules_end: usize,
 }
@@ -130,6 +131,12 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
     }
     let references_start = r.pos;
     let mut references = 0usize;
+    let mut has_forms_reference = false;
+    // MS-OVBA 2.3.4.2.2.3, OriginalTypeLib GUID for Microsoft Forms 2.0.
+    const FORMS_TYPELIB: [u8; 16] = [
+        0xe1, 0x2e, 0x45, 0x0d, 0x8f, 0xe0, 0x1a, 0x10, 0x85, 0x2e, 0x02, 0x60, 0x8c, 0x4d, 0x0b,
+        0xb4,
+    ];
     while r.peek()? != 0x0f {
         if references >= 4096 {
             return Err(Error::format("too many references"));
@@ -162,7 +169,9 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
                 r.id(0x30)?;
                 r.u32()?;
                 r.sized()?;
-                r.take(26)?;
+                r.take(6)?; // Reserved4 and Reserved5
+                has_forms_reference |= r.take(16)? == FORMS_TYPELIB;
+                r.take(4)?; // Cookie
             }
             other => {
                 return Err(Error::format(format!(
@@ -259,6 +268,7 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
         references_start,
         references_end,
         system_kind,
+        has_forms_reference,
         modules_start,
         modules_end,
     })

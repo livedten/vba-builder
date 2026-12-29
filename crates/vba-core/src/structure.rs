@@ -29,6 +29,11 @@ enum Edit<'a> {
         donor: &'a Path,
         name: &'a str,
     },
+    AddVbeForm {
+        frm: &'a Path,
+        frx: &'a Path,
+        code_page: u16,
+    },
     Remove {
         name: &'a str,
         form: bool,
@@ -697,6 +702,45 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
             new_code = Some(form.snapshot.code.clone());
             imported_form = Some(form);
         }
+        Edit::AddVbeForm {
+            frm,
+            frx,
+            code_page,
+        } => {
+            if cp != code_page {
+                return Err(Error::format(
+                    "FRM/FRX code page differs from target project",
+                ));
+            }
+            if !d.has_forms_reference {
+                return Err(Error::format(
+                    "target lacks Microsoft Forms REFERENCECONTROL; reference insertion is unsupported",
+                ));
+            }
+            let name = frm
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| Error::format("invalid FRM filename"))?;
+            ensure_available(&c, &p, name)?;
+            if names.len() >= 4096 {
+                return Err(Error::format("module limit exceeded"));
+            }
+            host_guard(&mut c, parent, &[name])?;
+            let snapshot = vbeform::prepare_import(frm, frx, cp, name)?;
+            let mut record = Vec::new();
+            module_record(&mut record, name, Kind::Form);
+            edited_kind = Kind::Form;
+            names.push(name.to_owned());
+            texts.push(snapshot.code.clone());
+            kinds.push(edited_kind);
+            new_name = Some(name);
+            new_code = Some(snapshot.code.clone());
+            imported_form = Some(FormImport {
+                snapshot,
+                record,
+                code_state_bits: 0,
+            });
+        }
         Edit::Remove { name, form } => {
             checked_name(name)?;
             let i = if form {
@@ -907,6 +951,24 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
 }
 
 /// Import an existing compatible UserForm from a second standalone VBA project.
+pub(crate) fn add_vbe_form(
+    template: &Path,
+    frm: &Path,
+    frx: &Path,
+    code_page: u16,
+    output: &Path,
+) -> Result<Report> {
+    run(
+        template,
+        output,
+        Edit::AddVbeForm {
+            frm,
+            frx,
+            code_page,
+        },
+    )
+}
+
 pub fn add_form(template: &Path, donor: &Path, name: &str, output: &Path) -> Result<Report> {
     run(template, output, Edit::AddForm { donor, name })
 }

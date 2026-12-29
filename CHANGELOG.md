@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.5-alpha.1 — 2026-12-29
+
+- Add experimental add-vbe-form for direct insertion from adjacent FRM/FRX without a donor or an existing form.
+- Require a parsed Microsoft Forms REFERENCECONTROL in the target, matching explicit code page and portable ASCII form identity. Inspect reports the reference presence.
+- Reconstruct VBFrame using supported properties and the documented TypeInfoVer default of zero; copy FRX resource bytes, storage classes and state bits.
+- Verify exact logical designer metadata and payloads, source and all unrelated target streams. Refuse collisions, unsupported pairs, missing references and protected targets.
+- Automatic reference insertion, host compilation and native host acceptance remain pending.
+
 ## 0.4.4-alpha.1 — 2026-12-29
 
 - Add experimental add-form to import a writable UserForm from a second compatible standalone VBA container.

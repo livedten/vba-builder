@@ -1120,3 +1120,203 @@ fn import_form_refuses_incompatible_or_unsafe_inputs() {
     assert!(structure::add_form(&target, &base, "Dialog", &out).is_err());
     assert!(!out.exists());
 }
+
+fn add_forms_control_reference(input: &std::path::Path, count: u16, correct: bool) {
+    edit_dir(input, |raw| {
+        let marker = [0x0f, 0, 2, 0, 0, 0, count as u8, 0, 0x13, 0];
+        let pos = raw.windows(marker.len()).position(|w| w == marker).unwrap();
+        let mut data = Vec::new();
+        // Synthetic paths, standard record structure, documented original typelib GUID.
+        record(
+            &mut data,
+            0x33,
+            b"*\\G{0D452EE1-E08F-101A-852E-02608C4D0BB4}#2.0#0#synthetic#Forms",
+        );
+        let twiddled = b"*\\G{00000000-0000-0000-0000-000000000000}#0.0#0##";
+        let mut record_data = Vec::new();
+        record_data.extend((twiddled.len() as u32).to_le_bytes());
+        record_data.extend(twiddled);
+        record_data.extend([0; 6]);
+        record(&mut data, 0x2f, &record_data);
+        let extended = b"*\\G{896C2D83-5466-46ED-8FAE-4C3E4F85E710}#2.0#0#synthetic#Forms";
+        let mut record_data = Vec::new();
+        record_data.extend((extended.len() as u32).to_le_bytes());
+        record_data.extend(extended);
+        record_data.extend([0; 6]);
+        let mut guid = [
+            0xe1, 0x2e, 0x45, 0x0d, 0x8f, 0xe0, 0x1a, 0x10, 0x85, 0x2e, 0x02, 0x60, 0x8c, 0x4d,
+            0x0b, 0xb4,
+        ];
+        if !correct {
+            guid[0] ^= 1;
+        }
+        record_data.extend(guid);
+        record_data.extend(1u32.to_le_bytes());
+        record(&mut data, 0x30, &record_data);
+        raw.splice(pos..pos, data);
+    });
+}
+
+fn direct_form_fixture(input: &std::path::Path) {
+    removable_form(input, 0, false);
+    let mut c = cfb::open_rw(input).unwrap();
+    {
+        let mut frame = c.open_stream("/apc/Dialog/\u{3}VBFrame").unwrap();
+        frame.set_len(0).unwrap();
+        frame.write_all(b"VERSION 5.00\r\nBegin {C62A69F0-16DC-11CE-9E98-00AA00574A4F} Dialog \r\n   Caption = \"Demo\"\r\n   ClientHeight = 1200\r\n   ClientLeft = 120\r\n   ClientTop = 465\r\n   ClientWidth = 2400\r\n   TypeInfoVer = 19\r\nEnd\r\n").unwrap();
+    }
+    c.create_stream("/apc/Dialog/\u{1}CompObj")
+        .unwrap()
+        .write_all(b"synthetic object header")
+        .unwrap();
+    c.create_stream("/apc/Dialog/o")
+        .unwrap()
+        .write_all(b"synthetic object stream")
+        .unwrap();
+    c.set_state_bits("/apc/Dialog", 31).unwrap();
+    c.set_state_bits("/apc/Dialog/i01", 71).unwrap();
+    c.create_storage("/apc/Dialog/empty").unwrap();
+    c.flush().unwrap();
+}
+
+#[test]
+fn add_vbe_form_roundtrip_without_donor_or_existing_form() {
+    use std::io::Read;
+    use vba_core::{structure, vbeform};
+    let temp = Temp::new();
+    let input = temp.0.join("original.swp");
+    direct_form_fixture(&input);
+    let folder = temp.0.join("pair");
+    vbeform::export(&input, "Dialog", &folder).unwrap();
+    let frm = folder.join("Dialog.frm");
+    let frx = folder.join("Dialog.frx");
+    let frm_before = fs::read(&frm).unwrap();
+    let frx_before = fs::read(&frx).unwrap();
+    let target = temp.0.join("target.swp");
+    structure::remove_form(&input, "Dialog", &target).unwrap();
+    assert!(!inspect(&target).unwrap().directory.has_forms_reference);
+    add_forms_control_reference(&target, 2, true);
+    let before = fs::read(&target).unwrap();
+    let target_sources = inspect(&target).unwrap().sources;
+    assert!(inspect(&target).unwrap().directory.has_forms_reference);
+    assert_eq!(target_sources.len(), 2);
+    // No original form or donor is needed now.
+    fs::remove_file(&input).unwrap();
+    let output = temp.0.join("imported.swp");
+    let report = vbeform::add(&target, &frm, &frx, 1251, &output).unwrap();
+    assert_eq!(report.modules, 3);
+    let check = inspect(&output).unwrap();
+    assert_eq!(check.sources[2].kind, Kind::Form);
+    assert_eq!(check.sources[2].name, "Dialog");
+    assert_eq!(
+        check.sources[2].text,
+        vbeform::read(&frm, &frx, 1251).unwrap()
+    );
+    assert!(check.directory.has_forms_reference);
+    for (a, b) in check.sources.iter().zip(&target_sources) {
+        assert_eq!((&a.name, a.kind, &a.text), (&b.name, b.kind, &b.text));
+    }
+    let reexport = temp.0.join("reexport");
+    vbeform::export(&output, "Dialog", &reexport).unwrap();
+    assert_eq!(fs::read(reexport.join("Dialog.frm")).unwrap(), frm_before);
+    // CFB physical allocation and creation timestamps are not stable, but logical
+    // entry metadata and all opaque binary payloads must be identical.
+    let reexported = fs::read(reexport.join("Dialog.frx")).unwrap();
+    assert_eq!(&reexported[8..24], &frx_before[8..24]);
+    let mut a = cfb::CompoundFile::open(std::io::Cursor::new(&frx_before[24..])).unwrap();
+    let mut b = cfb::CompoundFile::open(std::io::Cursor::new(&reexported[24..])).unwrap();
+    let inventory = |c: &cfb::CompoundFile<std::io::Cursor<&[u8]>>| {
+        c.walk()
+            .map(|e| {
+                (
+                    e.path().to_path_buf(),
+                    e.is_stream(),
+                    *e.clsid(),
+                    e.state_bits(),
+                )
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let entries = inventory(&a);
+    assert_eq!(entries, inventory(&b));
+    for (path, stream, _, _) in entries {
+        if stream {
+            let mut first = Vec::new();
+            let mut second = Vec::new();
+            a.open_stream(&path)
+                .unwrap()
+                .read_to_end(&mut first)
+                .unwrap();
+            b.open_stream(&path)
+                .unwrap()
+                .read_to_end(&mut second)
+                .unwrap();
+            assert!(first == second);
+        }
+    }
+    let mut c = cfb::open(&output).unwrap();
+    let mut frame = String::new();
+    c.open_stream("/apc/Dialog/\u{3}VBFrame")
+        .unwrap()
+        .read_to_string(&mut frame)
+        .unwrap();
+    assert!(frame.contains("TypeInfoVer      =   0"));
+    assert!(!frame.contains("OleObjectBlob"));
+    assert_eq!(c.entry("/apc/Dialog").unwrap().state_bits(), 31);
+    assert_eq!(c.entry("/apc/Dialog/i01").unwrap().state_bits(), 71);
+    assert!(c.is_storage("/apc/Dialog/empty"));
+    assert_eq!(fs::read(&target).unwrap(), before);
+    assert_eq!(fs::read(&frm).unwrap(), frm_before);
+    assert_eq!(fs::read(&frx).unwrap(), frx_before);
+    let saved = fs::read(&output).unwrap();
+    assert!(vbeform::add(&target, &frm, &frx, 1251, &output).is_err());
+    assert_eq!(fs::read(&output).unwrap(), saved);
+}
+
+#[test]
+fn add_vbe_form_refuses_missing_reference_and_corrupted_pairs() {
+    use vba_core::{structure, vbeform};
+    let temp = Temp::new();
+    let input = temp.0.join("original.swp");
+    direct_form_fixture(&input);
+    let folder = temp.0.join("pair");
+    vbeform::export(&input, "Dialog", &folder).unwrap();
+    let frm = folder.join("Dialog.frm");
+    let frx = folder.join("Dialog.frx");
+    let txt = fs::read_to_string(&frm).unwrap();
+    let binary = fs::read(&frx).unwrap();
+    let target = temp.0.join("target.swp");
+    structure::remove_form(&input, "Dialog", &target).unwrap();
+    let output = temp.0.join("no-output.swp");
+    assert!(vbeform::add(&target, &frm, &frx, 1251, &output).is_err());
+    assert!(!output.exists());
+    let wrong = temp.0.join("wrong.swp");
+    fs::copy(&target, &wrong).unwrap();
+    add_forms_control_reference(&wrong, 2, false);
+    assert!(!inspect(&wrong).unwrap().directory.has_forms_reference);
+    assert!(vbeform::add(&wrong, &frm, &frx, 1251, &output).is_err());
+    // Text containing the correct GUID outside the actual OriginalTypeLib is insufficient.
+    add_reference(&target, 2, b"0D452EE1-E08F-101A-852E-02608C4D0BB4");
+    assert!(vbeform::add(&target, &frm, &frx, 1251, &output).is_err());
+    add_forms_control_reference(&target, 2, true);
+    let before = fs::read(&target).unwrap();
+    assert!(vbeform::add(&target, &frm, &frx, 1252, &output).is_err());
+    for bad in [
+        txt.replace(" Dialog ", " Other ")
+            .replace("VB_Name = \"Dialog\"", "VB_Name = \"Other\""),
+        txt.replace("Dialog.frx", "../Dialog.frx"),
+        txt.replace("End\r\n", "   TypeInfoVer = 19\r\nEnd\r\n"),
+    ] {
+        fs::write(&frm, bad).unwrap();
+        assert!(vbeform::add(&target, &frm, &frx, 1251, &output).is_err());
+        assert!(!output.exists());
+    }
+    fs::write(&frm, &txt).unwrap();
+    fs::write(&frx, &binary[..binary.len() - 1]).unwrap();
+    assert!(vbeform::add(&target, &frm, &frx, 1251, &output).is_err());
+    fs::write(&frx, &binary).unwrap();
+    add_forms_control_reference(&input, 3, true);
+    assert!(vbeform::add(&input, &frm, &frx, 1251, &output).is_err());
+    assert!(!output.exists());
+    assert_eq!(fs::read(&target).unwrap(), before);
+}

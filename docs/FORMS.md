@@ -112,7 +112,7 @@ The declared module's code and complete designer subtree are removed.
 Other entries and source text are verified. Obvious opaque references to
 the form cause refusal; calls in VBA source are not automatically rewritten.
 Re-export the new project and compile in a disposable copy using the actual
-VBA host. Standalone FRM/FRX insertion and renaming are not supported yet.
+VBA host. See direct FRM/FRX insertion below; renaming is not supported.
 
 
 ## Add a form from a compatible donor (0.4.4-alpha.1)
@@ -139,7 +139,42 @@ vba-builder.exe replace-vbe-form WithDialog.swp Dialog Dialog.vbe/Dialog.frm Dia
 ```
 
 That second step has the same topology and code-page restrictions as
-existing-form replacement. Direct insertion from only a standalone FRM/FRX
-pair, automatic reference merging, and form renaming remain future work.
+existing-form replacement. See the next section for direct FRM/FRX insertion. Automatic reference merging and form renaming remain future work.
 Runtime dependencies, event compatibility and compilation are not validated;
 test a disposable copy using the actual host.
+
+
+## Direct FRM/FRX insertion (0.4.5-alpha.1)
+
+```powershell
+vba-builder.exe inspect Target.swp
+vba-builder.exe add-vbe-form Target.swp Dialog.frm Dialog.frx 1251 Result.swp
+```
+
+Choose the explicit code page based on the source pair and target project.
+They must agree; the importer does not transcode opaque control resources.
+A second SWP donor and a pre-existing form are not required. The target must
+already contain a Microsoft Forms REFERENCECONTROL record, detected using the
+documented OriginalTypeLib GUID rather than searching arbitrary strings.
+The original reference records are preserved; the importer never fabricates
+an extended type-library path or merges references. Inspect reports whether
+this record is present, not whether the library is actually installed.
+
+The supported adjacent pair must have matching portable ASCII filenames and
+internal form identity, the known FRX wrapper/geometry and required streams.
+Insertion copies logical CFB storage/stream metadata and bytes from FRX;
+it creates the VBA module record and internal VBFrame, removing the external
+OleObjectBlob path. TypeInfoVer is initialized to zero, its documented default,
+because the source pair does not contain this save counter. Physical CFB
+allocation and timestamps are not preserved. The new code and frame streams
+have default state bits. The source pair and template remain unchanged.
+
+References:
+[MS-OVBA designer information](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ovba/76ecef26-5e1c-4729-8074-c76584e25b6b),
+[TypeInfoVer](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ovba/92534334-b0fd-43a7-9447-a83d5de52229),
+[REFERENCECONTROL](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ovba/d64485fa-8562-4726-9c5e-11e8f01a81c0),
+[Forms reference example](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ovba/5552ca88-b611-415f-910a-11d47b5a0737).
+
+This remains an experimental serializer. It does not interpret control
+payloads, validate dependencies or compile VBA. Test in a disposable copy
+inside the native host before production use.
