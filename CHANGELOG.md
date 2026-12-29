@@ -6,6 +6,7 @@
 - Add make-host-kit with original harmless BAS/CLS sources, generated experimental SWP, Office replacement source and eight not-run basic/forms report templates.
 - Add check-host-report for schema completeness, exact artifact SHA-256 and manual observations; it cannot attest that host execution occurred.
 - Extend GUI command mapping, package instructions and regression tests; native compatibility gates remain pending.
+- Fix parallel test temporary-directory collisions on coarse-resolution system clocks (observed on macOS CI).
 
 ## 0.6.0-alpha.1 — 2026-12-29
 

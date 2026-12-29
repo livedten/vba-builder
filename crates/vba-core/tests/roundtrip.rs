@@ -2,6 +2,7 @@ use std::{
     fs,
     io::Write,
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 use vba_core::{Kind, compression, extract, inspect, rebuild};
@@ -9,16 +10,23 @@ use vba_core::{Kind, compression, extract, inspect, rebuild};
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "vba-builder-test-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        loop {
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "vba-builder-test-{}-{stamp}-{seq}",
+                std::process::id()
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot create test directory: {e}"),
+            }
+        }
     }
 }
 impl Drop for Temp {
@@ -1823,4 +1831,16 @@ fn windows_reference_audit_reads_registry_without_writing() {
 #[test]
 fn registry_audit_refuses_unsupported_platform() {
     assert!(vba_core::reference_audit::audit(std::path::Path::new("not-read.bin")).is_err());
+}
+
+#[test]
+fn parallel_test_directories_are_unique() {
+    let folders: Vec<_> = (0..32)
+        .map(|_| std::thread::spawn(Temp::new))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|t| t.join().unwrap())
+        .collect();
+    let paths: std::collections::BTreeSet<_> = folders.iter().map(|f| f.0.clone()).collect();
+    assert_eq!(paths.len(), folders.len());
 }
