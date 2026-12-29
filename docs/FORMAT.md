@@ -20,8 +20,10 @@ References and host-specific streams are preserved. The writer rejects nonzero o
 The compressor writes full raw chunks if compression expands them too much. An incompressible final partial chunk that cannot fit is rejected rather than padded and silently changing the source.
 
 
-## Standard-module set editing
+## Standard-module and ordinary-class set editing
 
 The writer records the exact range of every parsed MODULE record and the MODULES count field. Adding a standard module writes MODULENAME, MODULENAMEUNICODE, MODULESTREAMNAME and remaining mandatory records; rename replaces the name records while retaining the rest; removal drops only the target record and stream. All operations start from the cache-invalidated template serializer.
 
 PROJECT module declarations and relevant Workspace entries are edited without altering unrelated text. PROJECTwm is a null-terminated MBCS/UTF-16 name map. MS-OVBA specifies dir order; some observed APC templates instead follow PROJECT declaration order. The experimental writer accepts this native variant only when the identity sets are identical and the original name-map bytes exactly match one known ordering. It preserves the original per-stream order rather than normalizing it. Actual host acceptance of this variant is unverified.
+
+Ordinary classes use the procedural/class directory record appropriate to their component type and PROJECT Class declarations. Conventional class file envelopes are stripped before source serialization; the class attributes remain in the source. Designer-backed classes and unsupported structural class flags are rejected. The manifest binds component identities, paths, encoding and the SHA-256 of the entire template.

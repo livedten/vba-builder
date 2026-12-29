@@ -3,7 +3,7 @@ use std::{env, path::Path, process::ExitCode};
 
 fn help() {
     println!(
-        "VBA Builder {}\n\nUSAGE:\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
+        "VBA Builder {}\n\nUSAGE:\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n  vba-builder export-project <template> <new-directory>\n  vba-builder build-project <template> <project-directory> <new-output>\n  vba-builder export-class <template> <name> <new.cls> [--native]\n  vba-builder add-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder replace-class <template> <name> <source.cls> <new-output> [--native]\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -92,6 +92,61 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "Serialized {} modules; verified {} unrelated streams; {} bytes. Cross-module code references are not rewritten; host testing is required.",
                 report.modules, report.preserved_streams, report.bytes
             );
+        }
+        ("export-project", 3) => {
+            let manifest =
+                vba_core::manifest::export_project(Path::new(&args[1]), Path::new(&args[2]))?;
+            println!(
+                "Exported {} components and vba-project.toml. Forms are code-only.",
+                manifest.components.len()
+            );
+        }
+        ("build-project", 4) => {
+            let report = vba_core::manifest::build_project(
+                Path::new(&args[1]),
+                Path::new(&args[2]),
+                Path::new(&args[3]),
+            )?;
+            println!(
+                "Serialized {} modules ({} changed); verified {} unchanged streams; {} bytes. Host testing is required.",
+                report.modules, report.changed, report.preserved_streams, report.bytes
+            );
+        }
+        ("export-class", 4 | 5) => {
+            let native = args.len() == 5;
+            if native && args[4] != "--native" {
+                return Err("expected --native".into());
+            }
+            vba_core::classfile::export(
+                Path::new(&args[1]),
+                args[2].to_str().ok_or("class name must be Unicode")?,
+                Path::new(&args[3]),
+                native,
+            )?;
+            println!("Exported conventional VBE class file. Host import testing is required.");
+        }
+        ("add-class" | "replace-class", 5 | 6) => {
+            let native = args.len() == 6;
+            if native && args[5] != "--native" {
+                return Err("expected --native".into());
+            }
+            let template = Path::new(&args[1]);
+            let name = args[2].to_str().ok_or("class name must be Unicode")?;
+            let src = Path::new(&args[3]);
+            let out = Path::new(&args[4]);
+            if cmd == "add-class" {
+                let report = vba_core::structure::add_class(template, name, src, out, native)?;
+                println!(
+                    "Serialized {} modules; verified {} unrelated streams. Host testing is required.",
+                    report.modules, report.preserved_streams
+                );
+            } else {
+                let report = vba_core::rebuild::replace_class(template, name, src, out, native)?;
+                println!(
+                    "Serialized {} modules ({} changed); verified {} unchanged streams. Host testing is required.",
+                    report.modules, report.changed, report.preserved_streams
+                );
+            }
         }
         _ => {
             help();

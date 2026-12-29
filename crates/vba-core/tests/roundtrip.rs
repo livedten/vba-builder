@@ -464,3 +464,117 @@ fn structural_preserves_native_alternate_order() {
     expected.extend([0, 0]);
     assert_eq!(wm, expected);
 }
+
+fn class_text(name: &str) -> String {
+    format!(
+        "VERSION 1.0 CLASS\r\nBEGIN\r\n  MultiUse = -1  'True\r\nEND\r\nAttribute VB_Name = \"{name}\"\r\nAttribute VB_GlobalNameSpace = False\r\nAttribute VB_Creatable = False\r\nAttribute VB_PredeclaredId = False\r\nAttribute VB_Exposed = False\r\nOption Explicit\r\n' Привет\r\n"
+    )
+}
+
+#[test]
+fn full_class_roundtrip_and_native_encoding() {
+    use vba_core::{classfile, structure};
+    let temp = Temp::new();
+    let input = temp.0.join("template.swp");
+    fixture(&input, 0, false);
+    let source = temp.0.join("Settings.cls");
+    let added = temp.0.join("added.swp");
+    let renamed = temp.0.join("renamed.swp");
+    let removed = temp.0.join("removed.swp");
+    let expected = class_text("Settings");
+    fs::write(&source, &expected).unwrap();
+    structure::add_class(&input, "Settings", &source, &added, false).unwrap();
+    let p = inspect(&added).unwrap();
+    assert_eq!(p.sources[3].kind, Kind::Class);
+    assert_eq!(classfile::render(&p.sources[3]).unwrap(), expected);
+    let native = temp.0.join("native.cls");
+    classfile::export(&added, "Settings", &native, true).unwrap();
+    let bytes = fs::read(&native).unwrap();
+    assert!(std::str::from_utf8(&bytes).is_err());
+    let replaced = temp.0.join("replaced.swp");
+    assert_eq!(
+        rebuild::replace_class(&added, "Settings", &native, &replaced, true)
+            .unwrap()
+            .changed,
+        0
+    );
+    structure::rename(&replaced, "Settings", "Configuration", &renamed).unwrap();
+    assert!(
+        inspect(&renamed).unwrap().sources[3]
+            .text
+            .starts_with("Attribute VB_Name = \"Configuration\"")
+    );
+    structure::remove(&renamed, "Configuration", &removed).unwrap();
+    assert_eq!(inspect(&removed).unwrap().sources.len(), 3);
+}
+
+#[test]
+fn class_guards_reject_nonordinary_header_or_attributes() {
+    use vba_core::structure;
+    let temp = Temp::new();
+    let input = temp.0.join("template.swp");
+    fixture(&input, 0, false);
+    let output = temp.0.join("output.swp");
+    let src = temp.0.join("Settings.cls");
+    for invalid in [
+        class_text("Other"),
+        class_text("Settings").replace("MultiUse = -1", "MultiUse = 0"),
+        class_text("Settings").replace("VB_Creatable = False", "VB_Creatable = True"),
+    ] {
+        fs::write(&src, invalid).unwrap();
+        assert!(structure::add_class(&input, "Settings", &src, &output, false).is_err());
+        assert!(!output.exists());
+    }
+}
+
+#[test]
+fn manifest_tree_and_rebuild() {
+    use vba_core::{manifest, structure};
+    let temp = Temp::new();
+    let input = temp.0.join("template.swp");
+    fixture(&input, 0, false);
+    let source = temp.0.join("Settings.cls");
+    fs::write(&source, class_text("Settings")).unwrap();
+    let added = temp.0.join("added.swp");
+    structure::add_class(&input, "Settings", &source, &added, false).unwrap();
+    let folder = temp.0.join("project");
+    let manifest = manifest::export_project(&added, &folder).unwrap();
+    assert_eq!(manifest.components.len(), 4);
+    assert_eq!(manifest.template_sha256.len(), 64);
+    assert!(folder.join("modules/Main.bas").is_file());
+    assert!(folder.join("forms/Dialog.frm.txt").is_file());
+    assert!(folder.join("classes/Settings.cls").is_file());
+    assert_eq!(
+        fs::read_to_string(folder.join("classes/Settings.cls")).unwrap(),
+        class_text("Settings")
+    );
+    fs::write(
+        folder.join("classes/Settings.cls"),
+        class_text("Settings").replace("Привет", "Изменено"),
+    )
+    .unwrap();
+    let output = temp.0.join("output.swp");
+    assert_eq!(
+        manifest::build_project(&added, &folder, &output)
+            .unwrap()
+            .changed,
+        1
+    );
+    assert!(
+        inspect(&output).unwrap().sources[3]
+            .text
+            .contains("Изменено")
+    );
+    let other = temp.0.join("other.swp");
+    assert!(manifest::build_project(&input, &folder, &other).is_err());
+    assert!(!other.exists());
+    let config = folder.join("vba-project.toml");
+    let contents = fs::read_to_string(&config).unwrap();
+    fs::write(&config, contents.replace("modules/Main.bas", "../Main.bas")).unwrap();
+    assert!(manifest::build_project(&added, &folder, &other).is_err());
+    assert!(!other.exists());
+    fs::write(&config, &contents).unwrap();
+    fs::write(folder.join("modules/extra.bas"), "Unexpected").unwrap();
+    assert!(manifest::build_project(&added, &folder, &other).is_err());
+    assert!(!other.exists());
+}

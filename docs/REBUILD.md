@@ -1,14 +1,14 @@
-# Experimental rebuild (0.3.0-alpha.1)
+# Experimental rebuild (0.3.1-alpha.1)
 
 ## Procedure
 
 1. Keep a backup of an existing, unlocked standalone SWP template.
-2. Run `vba-builder extract template.swp sources`.
+2. Run `vba-builder export-project template.swp sources`.
 3. Edit only existing UTF-8 code files; retain the module-level attributes including VB_Name. Form code files are not designer layouts.
-4. Run `vba-builder build template.swp sources rebuilt.swp`.
+4. Run `vba-builder build-project template.swp sources rebuilt.swp`.
 5. Run `vba-builder validate rebuilt.swp`.
 
-For a single module use `vba-builder replace template.swp Main sources/0001_Main.bas patched.swp`.
+For a single module use `vba-builder replace template.swp Main sources/modules/Main.bas patched.swp` (when that is its actual exported path). The legacy flat extract/build workflow remains available.
 
 The serializer verifies the output before exclusive creation of a new output file. It removes recognized compiled/performance caches from the copy rather than retaining stale code, and checks all remaining non-code stream payloads. If saving fails, review and remove any partial output manually. The template is never overwritten.
 
@@ -28,4 +28,4 @@ Do not lower macro security settings, bypass protections, or publish a macro as 
 
 ## Limits
 
-Standalone CFB projects only; no new class/form creation, no designer import, no ZIP Office adapters. An existing template is required. Code-page loss and an incompressible final partial chunk are rejected instead of silently corrupting data. The build command does not infer module identity changes. Dedicated standard-module operations are documented in [STRUCTURE.md](STRUCTURE.md). The ten-byte empty APC signature marker is recognized empirically; actual host validation remains pending.
+Standalone CFB projects only; no new form or designer-backed class creation, no designer import, no ZIP Office adapters. An existing template is required. Code-page loss and an incompressible final partial chunk are rejected instead of silently corrupting data. The build command does not infer module identity changes. Dedicated module/class operations are documented in [STRUCTURE.md](STRUCTURE.md). The ten-byte empty APC signature marker is recognized empirically; actual host validation remains pending.

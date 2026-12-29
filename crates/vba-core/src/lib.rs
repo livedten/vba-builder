@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
+pub mod classfile;
 pub mod compression;
 pub mod dir;
+pub mod manifest;
 pub mod rebuild;
 pub mod structure;
 

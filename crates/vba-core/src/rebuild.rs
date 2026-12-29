@@ -165,7 +165,13 @@ pub(crate) fn serialize(
     template: &Path,
     make_replacements: impl FnOnce(&Project) -> Result<BTreeMap<usize, String>>,
 ) -> Result<(Vec<u8>, Report)> {
-    let original = load(template, MAX_FILE)?;
+    serialize_bytes(load(template, MAX_FILE)?, make_replacements)
+}
+
+pub(crate) fn serialize_bytes(
+    original: Vec<u8>,
+    make_replacements: impl FnOnce(&Project) -> Result<BTreeMap<usize, String>>,
+) -> Result<(Vec<u8>, Report)> {
     let mut container = cfb::CompoundFile::open(Cursor::new(original.clone()))?;
     let project = inspect_container(&mut container)?;
     signature_guard(&mut container)?;
@@ -356,7 +362,33 @@ pub fn replace(template: &Path, module: &str, source: &Path, output: &Path) -> R
         if !matches!(p.sources[i].kind, Kind::Standard | Kind::Class | Kind::Form) {
             return Err(Error::format("editing this module kind is not supported"));
         }
-        Ok(BTreeMap::from([(i, text_input(source)?)]))
+        let text = text_input(source)?;
+        let text = if p.sources[i].kind == Kind::Class && text.starts_with("VERSION ") {
+            crate::classfile::parse(&text, &p.sources[i].name)?
+        } else {
+            text
+        };
+        Ok(BTreeMap::from([(i, text)]))
+    })
+}
+
+/// Replace a class from a full VBE .cls file using the explicit input encoding.
+pub fn replace_class(
+    template: &Path,
+    module: &str,
+    source: &Path,
+    output: &Path,
+    native: bool,
+) -> Result<Report> {
+    run(template, output, |p| {
+        let i = p
+            .sources
+            .iter()
+            .position(|s| s.name.to_lowercase() == module.to_lowercase() && s.kind == Kind::Class)
+            .ok_or_else(|| Error::format("ordinary class module not found"))?;
+        let text =
+            crate::classfile::read(source, p.directory.codepage, native, &p.sources[i].name)?;
+        Ok(BTreeMap::from([(i, text)]))
     })
 }
 

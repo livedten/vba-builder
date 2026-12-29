@@ -1,4 +1,4 @@
-# Standard-module management (0.3.0-alpha.1)
+# Module and class management (0.3.1-alpha.1)
 
 These operations serialize copies of existing unlocked standalone CFB VBA projects. No VBA code is executed and the original file is not modified.
 
@@ -37,8 +37,8 @@ The target module's stream and corresponding metadata are removed from the copy.
 
 ## Safety and scope
 
-- Existing, writable standard modules only. New names are conservative ASCII identifiers of at most 31 characters. Reserved names/collisions are rejected; the host compiler is the final authority on VBA identifiers.
-- Form/class/document creation and structural changes are not supported. Ordinary code edits of existing classes/forms remain supported through build/replace.
+- Existing, writable standard modules and supported ordinary classes only. New names are conservative ASCII identifiers of at most 31 characters. Reserved names/collisions are rejected; the host compiler is the final authority on VBA identifiers.
+- Form/document creation and structural changes are not supported. Unsupported class attributes and designer-backed classes are rejected for structural changes. Ordinary code edits of existing classes/forms remain supported through build/replace. See [class files](PROJECT.md).
 - Exact PROJECT/PROJECTwm identity checks; native alternate ordering is preserved when the map matches one known ordering byte-for-byte.
 - The builder refuses obvious references to changed names in opaque host streams instead of trying to edit undocumented metadata. This check is conservative, not a complete host dependency analysis.
 - Protected projects, unknown signature streams, unsupported encoding and pre-existing output files are rejected.

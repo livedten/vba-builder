@@ -3,7 +3,7 @@ members = ["crates/vba-core", "crates/vba-cli"]
 resolver = "3"
 
 [workspace.package]
-version = "0.3.0-alpha.1"
+version = "0.3.1-alpha.1"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -12,6 +12,9 @@ repository = "https://github.com/livedten/vba-builder"
 [workspace.dependencies]
 cfb = "0.10"
 encoding_rs = "0.8"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+sha2 = "0.10"
 vba-core = { path = "crates/vba-core" }
 
 [profile.release]

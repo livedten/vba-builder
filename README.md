@@ -2,7 +2,7 @@
 
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Status: 0.3.0-alpha.1 — experimental template-based serialization and standard-module management, not a VBA compiler.**
+**Status: 0.3.1-alpha.1 — experimental template-based serialization, class files and manifest-driven projects, not a VBA compiler.**
 
 ## Current scope
 
@@ -13,11 +13,13 @@ An open-source Rust toolkit for inspecting, extracting and eventually rebuilding
 - Inspect and validate readable binary structure, without executing any VBA.
 - Never overwrite the original file or an existing export directory.
 - Rebuild an existing CFB project from exported code or replace one module.
-- Add, rename or remove writable standard modules in an existing template; update dir, PROJECT and PROJECTwm together.
+- Add, rename or remove writable standard modules and ordinary classes in an existing template; update dir, PROJECT and PROJECTwm together.
+- Export a manifest-driven source tree, including conventional .cls files for ordinary classes.
+- Export, add and replace ordinary classes using UTF-8 or the original project code page.
 - Encode MS-OVBA data, invalidate version-dependent caches and verify output by reading it back.
 - Preserve all other streams, including designer data, byte-for-byte; refuse protected projects and unrecognized signature streams.
 
-Class, document and form files are **code-only** exports; they do not contain importable designer definitions or FRX resources. ZIP-based Office documents, editable designer resources, adding/removing classes or designer modules, template-free SWP generation, COM validation and GUI are not available in this alpha. A serialized SWP is not a host-validated macro. Synthetic fixtures are not usable host macros.
+The legacy flat extract command exports class, document and form code only. Manifest exports use conventional class envelopes where supported; forms and documents remain **code-only**, without importable designer definitions or FRX resources. ZIP-based Office documents, editable designer resources, structural changes to designer modules, template-free SWP generation, COM validation and GUI are not available in this alpha. A serialized SWP is not a host-validated macro. Synthetic fixtures are not usable host macros.
 
 ## Build
 
@@ -30,6 +32,16 @@ cargo run -p vba-builder -- --help
 ```
 
 ## Usage
+
+Recommended project workflow:
+
+```sh
+vba-builder export-project example.swp project
+# Edit code in the project directory. Keep the exact original template.
+vba-builder build-project example.swp project rebuilt.swp
+```
+
+See [project layout and class files](docs/PROJECT.md). Legacy flat workflow:
 
 ```sh
 vba-builder inspect example.swp
@@ -49,7 +61,7 @@ On Windows use `target/release/vba-builder.exe` after compilation. The export pa
 
 For limitations, cache handling, and a manual SOLIDWORKS test procedure, see [template rebuilding](docs/REBUILD.md).
 
-For structural edits, see [standard-module management](docs/STRUCTURE.md). Rename/remove do not update call sites in other modules; review source references before host testing.
+For structural edits, see [module and class management](docs/STRUCTURE.md). Rename/remove do not update call sites in other modules; review source references before host testing.
 
 See [roadmap](docs/ROADMAP.md), [format notes](docs/FORMAT.md), [security](SECURITY.md), [Russian overview](docs/README.ru.md).
 

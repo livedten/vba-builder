@@ -1,4 +1,4 @@
-//! Experimental edits of the standard-module set in standalone CFB VBA projects.
+//! Experimental edits of ordinary standard and class modules in standalone CFB VBA projects.
 use crate::{
     Error, Kind, MAX_FILE, MAX_PROJECT, MAX_STREAM, Project, Result, compression, decode, dir,
     encoding, inspect_container, read_stream, rebuild,
@@ -19,9 +19,19 @@ pub struct Report {
 }
 
 enum Edit<'a> {
-    Add { name: &'a str, source: &'a Path },
-    Remove { name: &'a str },
-    Rename { old: &'a str, new: &'a str },
+    Add {
+        name: &'a str,
+        source: &'a Path,
+        class: bool,
+        native: bool,
+    },
+    Remove {
+        name: &'a str,
+    },
+    Rename {
+        old: &'a str,
+        new: &'a str,
+    },
 }
 
 fn checked_name(name: &str) -> Result<()> {
@@ -85,18 +95,16 @@ fn checked_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn find_standard(p: &Project, name: &str) -> Result<usize> {
+fn find_editable(p: &Project, name: &str) -> Result<usize> {
     let i = p
         .sources
         .iter()
         .position(|s| s.name.eq_ignore_ascii_case(name))
         .ok_or_else(|| Error::format("module not found"))?;
-    if p.sources[i].kind != Kind::Standard
-        || !p.directory.modules[i].procedural
-        || p.directory.modules[i].readonly
+    if !matches!(p.sources[i].kind, Kind::Standard | Kind::Class) || p.directory.modules[i].readonly
     {
         return Err(Error::format(
-            "only writable standard modules can be structurally edited",
+            "only writable standard or ordinary class modules can be structurally edited",
         ));
     }
     Ok(i)
@@ -106,7 +114,9 @@ fn ensure_available(c: &Container, p: &Project, name: &str) -> Result<()> {
     checked_name(name)?;
     if p.sources.iter().any(|s| s.name.eq_ignore_ascii_case(name))
         || c.walk().any(|e| {
-            e.path().parent() == Some(p.storage.as_path()) && e.name().eq_ignore_ascii_case(name)
+            (e.path().parent() == Some(p.storage.as_path())
+                || e.path().parent() == p.storage.parent())
+                && e.name().eq_ignore_ascii_case(name)
         })
         || p.directory.name.eq_ignore_ascii_case(name)
     {
@@ -144,14 +154,14 @@ fn names_record(buf: &mut Vec<u8>, name: &str) {
     record(buf, 0x32, &unicode(name));
 }
 
-fn standard_record(buf: &mut Vec<u8>, name: &str) {
+fn module_record(buf: &mut Vec<u8>, name: &str, kind: Kind) {
     names_record(buf, name);
     record(buf, 0x1c, &[]);
     record(buf, 0x48, &[]);
     record(buf, 0x31, &0u32.to_le_bytes());
     record(buf, 0x1e, &0u32.to_le_bytes());
     record(buf, 0x2c, &0xffffu16.to_le_bytes());
-    record(buf, 0x21, &[]);
+    record(buf, if kind == Kind::Standard { 0x21 } else { 0x22 }, &[]);
     record(buf, 0x2b, &[]);
 }
 
@@ -203,7 +213,18 @@ fn module_declarations(text: &str) -> Vec<(String, String)> {
 }
 
 // Keep all non-target PROJECT lines verbatim, including password metadata and line endings.
-fn patch_declarations(text: &str, old: Option<&str>, new: Option<&str>) -> Result<String> {
+fn patch_declarations(
+    text: &str,
+    old: Option<&str>,
+    new: Option<&str>,
+    kind: Kind,
+) -> Result<String> {
+    let key = if kind == Kind::Standard {
+        "Module"
+    } else {
+        "Class"
+    };
+    let prefix = format!("{key}=");
     let lines: Vec<_> = text.split_inclusive('\n').collect();
     let mut out = String::new();
     let mut workspace = false;
@@ -230,11 +251,11 @@ fn patch_declarations(text: &str, old: Option<&str>, new: Option<&str>) -> Resul
         }
         let mut matched = false;
         if let Some(old) = old {
-            if properties && body.strip_prefix("Module=").is_some_and(|s| s == old) {
+            if properties && body.strip_prefix(&prefix).is_some_and(|s| s == old) {
                 target_count += 1;
                 matched = true;
                 if let Some(new) = new {
-                    out.push_str(&format!("Module={new}{ending}"));
+                    out.push_str(&format!("{key}={new}{ending}"));
                 }
             } else if workspace && body.split_once('=').is_some_and(|(key, _)| key == old) {
                 matched = true;
@@ -254,7 +275,7 @@ fn patch_declarations(text: &str, old: Option<&str>, new: Option<&str>) -> Resul
                 return Err(Error::format("unterminated PROJECT module line"));
             }
             let name = new.ok_or_else(|| Error::format("missing new module name"))?;
-            out.push_str(&format!("Module={name}{ending}"));
+            out.push_str(&format!("{key}={name}{ending}"));
         }
     }
     if old.is_some() && target_count != 1 {
@@ -399,27 +420,49 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
     let mut new_name = None;
     let mut old_name = None;
     let mut new_code = None;
+    let edited_kind;
     match edit {
-        Edit::Add { name, source } => {
+        Edit::Add {
+            name,
+            source,
+            class,
+            native,
+        } => {
             ensure_available(&c, &p, name)?;
             if names.len() >= 4096 {
                 return Err(Error::format("module limit exceeded"));
             }
             host_guard(&mut c, parent, &[name])?;
-            let text = add_text(name, source)?;
+            edited_kind = if class { Kind::Class } else { Kind::Standard };
+            let text = if class {
+                let text = crate::classfile::read(source, cp, native, name)?;
+                crate::classfile::validate_new_class(&text, name)?;
+                text
+            } else {
+                add_text(name, source)?
+            };
             names.push(name.to_owned());
             texts.push(text.clone());
-            kinds.push(Kind::Standard);
+            kinds.push(edited_kind);
             new_name = Some(name);
             new_code = Some(text);
         }
         Edit::Remove { name } => {
             checked_name(name)?;
-            let i = find_standard(&p, name)?;
+            let i = find_editable(&p, name)?;
+            edited_kind = kinds[i];
             if names.len() <= 1 {
                 return Err(Error::format("refusing to remove final module"));
             }
             let original = &d.modules[i].name;
+            if edited_kind == Kind::Class {
+                crate::classfile::validate_new_class(&texts[i], original)?;
+                if c.is_storage(parent.join(original)) {
+                    return Err(Error::format(
+                        "class has an associated storage; structural edit refused",
+                    ));
+                }
+            }
             host_guard(&mut c, parent, &[original])?;
             index = Some(i);
             old_name = Some(original.as_str());
@@ -430,8 +473,17 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
         Edit::Rename { old, new } => {
             checked_name(old)?;
             ensure_available(&c, &p, new)?;
-            let i = find_standard(&p, old)?;
+            let i = find_editable(&p, old)?;
+            edited_kind = kinds[i];
             let original = &d.modules[i].name;
+            if edited_kind == Kind::Class {
+                crate::classfile::validate_new_class(&texts[i], original)?;
+                if c.is_storage(parent.join(original)) {
+                    return Err(Error::format(
+                        "class has an associated storage; structural edit refused",
+                    ));
+                }
+            }
             host_guard(&mut c, parent, &[original, new])?;
             let text = renamed_text(original, new, &texts[i])?;
             index = Some(i);
@@ -460,9 +512,10 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
         }
     }
     if index.is_none() {
-        standard_record(
+        module_record(
             &mut metadata,
             new_name.ok_or_else(|| Error::format("missing new module"))?,
+            edited_kind,
         );
     }
     metadata.extend(&meta[d.modules_end..]);
@@ -472,7 +525,7 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
     {
         return Err(Error::format("new directory metadata verification failed"));
     }
-    let updated = patch_declarations(&declarations, old_name, new_name)?;
+    let updated = patch_declarations(&declarations, old_name, new_name, edited_kind)?;
     let updated_declarations = module_declarations(&updated);
     let updated_names: Vec<_> = updated_declarations
         .iter()
@@ -541,11 +594,39 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
 }
 
 pub fn add(template: &Path, name: &str, source: &Path, output: &Path) -> Result<Report> {
-    run(template, output, Edit::Add { name, source })
+    run(
+        template,
+        output,
+        Edit::Add {
+            name,
+            source,
+            class: false,
+            native: false,
+        },
+    )
 }
 pub fn remove(template: &Path, name: &str, output: &Path) -> Result<Report> {
     run(template, output, Edit::Remove { name })
 }
 pub fn rename(template: &Path, old: &str, new: &str, output: &Path) -> Result<Report> {
     run(template, output, Edit::Rename { old, new })
+}
+
+pub fn add_class(
+    template: &Path,
+    name: &str,
+    source: &Path,
+    output: &Path,
+    native: bool,
+) -> Result<Report> {
+    run(
+        template,
+        output,
+        Edit::Add {
+            name,
+            source,
+            class: true,
+            native,
+        },
+    )
 }

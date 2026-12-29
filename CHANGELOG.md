@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1-alpha.1 — 2026-12-29
+
+- Add manifest-driven project export and rebuild, bound to the exact template SHA-256.
+- Export conventional ordinary .cls files and accept UTF-8 or native-code-page class input.
+- Add ordinary classes and extend rename/remove to supported classes.
+- Verify component identity and reject unexpected files, path tampering and symlinked sources.
+- Keep form code-only exports and preserve existing designer resources.
+- Native host acceptance, designer FRM/FRX editing and template-free builds remain pending.
+
 ## 0.3.0-alpha.1 — 2026-12-29
 
 - Add explicit add-module, rename-module and remove-module commands for writable standard modules.
