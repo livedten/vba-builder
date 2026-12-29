@@ -75,6 +75,86 @@ pub fn decompress(input: &[u8], limit: usize) -> Result<Vec<u8>> {
     Ok(output)
 }
 
+/// Serialize a source buffer using the MS-OVBA chunk and copy-token encoding.
+/// Incompressible partial chunks are rejected rather than padded with NULs.
+pub fn compress(data: &[u8]) -> Result<Vec<u8>> {
+    use std::collections::HashMap;
+    let mut out = vec![1];
+    for chunk in data.chunks(CHUNK) {
+        let mut positions: HashMap<[u8; 3], Vec<usize>> = HashMap::new();
+        let mut body = Vec::new();
+        let mut pos = 0usize;
+        while pos < chunk.len() {
+            let flag = body.len();
+            body.push(0);
+            for bit in 0..8 {
+                if pos == chunk.len() {
+                    break;
+                }
+                let bits = if pos == 0 {
+                    4
+                } else {
+                    ((usize::BITS - (pos - 1).leading_zeros()) as usize).max(4)
+                };
+                let max_len = ((0xffffu16 >> bits) as usize + 3).min(chunk.len() - pos);
+                let mut best = (0, 0);
+                if max_len >= 3 {
+                    let key = [chunk[pos], chunk[pos + 1], chunk[pos + 2]];
+                    if let Some(previous) = positions.get(&key) {
+                        for &candidate in previous.iter().rev().take(128) {
+                            let distance = pos - candidate;
+                            if distance > (1usize << bits) {
+                                break;
+                            }
+                            let mut n = 3;
+                            while n < max_len && chunk[pos + n] == chunk[pos + n - distance] {
+                                n += 1;
+                            }
+                            if n > best.0 {
+                                best = (n, distance);
+                            }
+                            if n == max_len {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let consumed = if best.0 >= 3 {
+                    body[flag] |= 1 << bit;
+                    let token = (((best.1 - 1) << (16 - bits)) | (best.0 - 3)) as u16;
+                    body.extend(token.to_le_bytes());
+                    best.0
+                } else {
+                    body.push(chunk[pos]);
+                    1
+                };
+                for p in pos..pos + consumed {
+                    if p + 2 < chunk.len() {
+                        positions
+                            .entry([chunk[p], chunk[p + 1], chunk[p + 2]])
+                            .or_default()
+                            .push(p);
+                    }
+                }
+                pos += consumed;
+            }
+        }
+        if body.len() <= CHUNK {
+            let header = 0xb000u16 | (body.len() - 1) as u16;
+            out.extend(header.to_le_bytes());
+            out.extend(body);
+        } else if chunk.len() == CHUNK {
+            out.extend(0x3fffu16.to_le_bytes());
+            out.extend(chunk);
+        } else {
+            return Err(Error::format(
+                "incompressible final partial chunk; lossless serialization unavailable",
+            ));
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

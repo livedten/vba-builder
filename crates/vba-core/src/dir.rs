@@ -6,6 +6,7 @@ pub struct Module {
     pub name: String,
     pub stream: String,
     pub offset: usize,
+    pub(crate) offset_position: usize,
     pub procedural: bool,
 }
 #[derive(Debug)]
@@ -176,6 +177,7 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
         r.record(0x1c)?;
         r.record(0x48)?;
         let b = r.fixed(0x31, 4)?;
+        let offset_position = r.pos - 4;
         let offset = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
         r.fixed(0x1e, 4)?;
         r.fixed(0x2c, 2)?;
@@ -215,6 +217,7 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
             name,
             stream,
             offset,
+            offset_position,
             procedural,
         });
     }

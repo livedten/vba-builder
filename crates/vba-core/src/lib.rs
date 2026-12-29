@@ -1,11 +1,12 @@
 #![forbid(unsafe_code)]
 pub mod compression;
 pub mod dir;
+pub mod rebuild;
 
 use std::{
     fmt,
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
 };
 
@@ -39,7 +40,7 @@ impl From<std::io::Error> for Error {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
-pub(crate) fn decode(bytes: &[u8], cp: u16) -> Result<String> {
+fn encoding(cp: u16) -> Result<&'static encoding_rs::Encoding> {
     let label: &[u8] = match cp {
         1250 => b"windows-1250",
         1251 => b"windows-1251",
@@ -57,9 +58,11 @@ pub(crate) fn decode(bytes: &[u8], cp: u16) -> Result<String> {
         65001 => b"utf-8",
         _ => return Err(Error::format(format!("unsupported VBA code page {cp}"))),
     };
-    let encoding =
-        encoding_rs::Encoding::for_label(label).ok_or_else(|| Error::format("unknown encoding"))?;
-    encoding
+    encoding_rs::Encoding::for_label(label).ok_or_else(|| Error::format("unknown encoding"))
+}
+
+pub(crate) fn decode(bytes: &[u8], cp: u16) -> Result<String> {
+    encoding(cp)?
         .decode_without_bom_handling_and_without_replacement(bytes)
         .map(|s| s.into_owned())
         .ok_or_else(|| Error::format(format!("invalid source text for code page {cp}")))
@@ -97,7 +100,7 @@ pub struct Project {
     pub sources: Vec<Source>,
 }
 
-fn read_stream(cfb: &mut cfb::CompoundFile<File>, path: &Path) -> Result<Vec<u8>> {
+fn read_stream<F: Read + Seek>(cfb: &mut cfb::CompoundFile<F>, path: &Path) -> Result<Vec<u8>> {
     let stream = cfb.open_stream(path)?;
     let mut data = Vec::new();
     stream.take(MAX_STREAM + 1).read_to_end(&mut data)?;
@@ -142,6 +145,10 @@ pub fn inspect(path: &Path) -> Result<Project> {
         ));
     }
     let mut container = cfb::CompoundFile::open(file)?;
+    inspect_container(&mut container)
+}
+
+fn inspect_container<F: Read + Seek>(container: &mut cfb::CompoundFile<F>) -> Result<Project> {
     let mut candidates = container
         .walk()
         .filter(|e| {
@@ -169,17 +176,17 @@ pub fn inspect(path: &Path) -> Result<Project> {
         .parent()
         .ok_or_else(|| Error::format("missing project storage"))?;
     let directory = dir::parse(&compression::decompress(
-        &read_stream(&mut container, &dir_path)?,
+        &read_stream(container, &dir_path)?,
         MAX_STREAM as usize,
     )?)?;
     let declarations = decode(
-        &read_stream(&mut container, &parent.join("PROJECT"))?,
+        &read_stream(container, &parent.join("PROJECT"))?,
         directory.codepage,
     )?;
     let mut sources = Vec::with_capacity(directory.modules.len());
     let mut total = 0;
     for module in &directory.modules {
-        let bytes = read_stream(&mut container, &storage.join(&module.stream))?;
+        let bytes = read_stream(container, &storage.join(&module.stream))?;
         let compressed = bytes
             .get(module.offset..)
             .ok_or_else(|| Error::format("MODULEOFFSET outside stream"))?;
@@ -199,31 +206,35 @@ pub fn inspect(path: &Path) -> Result<Project> {
     })
 }
 
+fn export_filename(i: usize, source: &Source) -> String {
+    let name: String = source
+        .name
+        .chars()
+        .take(80)
+        .map(|c| {
+            if c.is_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ext = match source.kind {
+        Kind::Standard => "bas",
+        Kind::Class => "cls.txt",
+        Kind::Form => "frm.txt",
+        Kind::Document => "document.txt",
+        Kind::Other => "vba.txt",
+    };
+    format!("{:04}_{name}.{ext}", i + 1)
+}
+
 /// Export UTF-8 code, without editing the input. Non-standard modules are code-only.
 pub fn extract(project: &Project, out: &Path) -> Result<()> {
     // Refuse existing directories, including symlinks. No overwrites.
     fs::create_dir(out)?;
     for (i, source) in project.sources.iter().enumerate() {
-        let name: String = source
-            .name
-            .chars()
-            .take(80)
-            .map(|c| {
-                if c.is_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let ext = match source.kind {
-            Kind::Standard => "bas",
-            Kind::Class => "cls.txt",
-            Kind::Form => "frm.txt",
-            Kind::Document => "document.txt",
-            Kind::Other => "vba.txt",
-        };
-        let path = out.join(format!("{:04}_{name}.{ext}", i + 1));
+        let path = out.join(export_filename(i, source));
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         file.write_all(source.text.as_bytes())?;
     }

@@ -9,3 +9,12 @@ Primary specifications:
 For an input CFB container, locate a single VBA/dir stream, decompress it, read the project code page and module directory, and use each declared stream name and MODULEOFFSET to decode source. Use PROJECT declarations for component classification. Never search arbitrary bytes for a guessed source offset. Never execute a macro.
 
 For future writing, distinguish source serialization, version-dependent performance cache invalidation, designer resources, reference integrity, signatures and host-specific metadata. Offline serialization is not proof of successful compilation or runnable host behavior.
+
+
+## Template-based write
+
+MS-OVBA stores a version-dependent cache prefix in each module stream. The writer strips these prefixes, patches MODULEOFFSET records to zero using offsets recorded by the directory parser, and rewrites the compressed dir stream. It writes the seven-byte _VBA_PROJECT header with version 0xFFFF and removes recognized __SRP_ cache streams. Unchanged source keeps its original compressed bytes. Changed code is re-encoded in the project code page with CRLF line endings; a read-after-write verification checks every source and every remaining non-code stream.
+
+References and host-specific streams are preserved. The writer rejects nonzero or malformed project protection states and signature-like streams, except for an observed ten-byte empty APC signature marker at its exact expected path, which is retained unchanged. That marker handling is empirical, not a digital signature validation or a guarantee of host acceptance. No password, signature, or host security policy is changed.
+
+The compressor writes full raw chunks if compression expands them too much. An incompressible final partial chunk that cannot fit is rejected rather than padded and silently changing the source.

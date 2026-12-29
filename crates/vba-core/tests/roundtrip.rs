@@ -4,7 +4,7 @@ use std::{
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
-use vba_core::{Kind, extract, inspect};
+use vba_core::{Kind, compression, extract, inspect, rebuild};
 
 struct Temp(PathBuf);
 impl Temp {
@@ -104,25 +104,7 @@ fn metadata_truncation() {
 fn inspect_extract_without_modifying_input() {
     let temp = Temp::new();
     let input = temp.0.join("demo.bin");
-    {
-        let mut c = cfb::create(&input).unwrap();
-        c.create_storage("/apc").unwrap();
-        c.create_storage("/apc/VBA").unwrap();
-        c.create_stream("/apc/PROJECT")
-            .unwrap()
-            .write_all(b"Module=Main\r\nClass=Options\r\nBaseClass=Dialog\r\n")
-            .unwrap();
-        c.create_stream("/apc/VBA/dir")
-            .unwrap()
-            .write_all(&compressed(&directory()))
-            .unwrap();
-        for name in ["Main", "Options", "Dialog"] {
-            let code = format!("Attribute VB_Name = \"{name}\"\r\nOption Explicit\r\n");
-            let mut stream = c.create_stream(format!("/apc/VBA/{name}")).unwrap();
-            stream.write_all(&[0xAA; 4]).unwrap();
-            stream.write_all(&compressed(code.as_bytes())).unwrap();
-        }
-    }
+    fixture(&input, 0, false);
     let before = fs::read(&input).unwrap();
     let project = inspect(&input).unwrap();
     assert_eq!(project.sources.len(), 3);
@@ -136,4 +118,160 @@ fn inspect_extract_without_modifying_input() {
     assert!(out.join("0003_Dialog.frm.txt").is_file());
     assert!(extract(&project, &out).is_err());
     assert_eq!(fs::read(input).unwrap(), before);
+}
+
+// Synthetic MS-OVBA protection-state record, not a password.
+fn protection(state: u8) -> String {
+    let (mut previous, mut last, mut plain) = (2u8, 0u8, 0u8);
+    let mut bytes = vec![0u8, 2, 0];
+    for value in [4, 0, 0, 0, state, 0, 0, 0] {
+        let v = value ^ previous.wrapping_add(plain);
+        bytes.push(v);
+        previous = last;
+        last = v;
+        plain = value;
+    }
+    bytes.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+fn fixture(input: &std::path::Path, state: u8, signed: bool) {
+    let mut c = cfb::create(input).unwrap();
+    c.create_storage("/apc").unwrap();
+    c.create_storage("/apc/VBA").unwrap();
+    c.create_stream("/apc/PROJECT")
+        .unwrap()
+        .write_all(
+            format!(
+                "Module=Main\r\nClass=Options\r\nBaseClass=Dialog\r\nCMG=\"{}\"\r\n",
+                protection(state)
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    c.create_stream("/apc/VBA/dir")
+        .unwrap()
+        .write_all(&compressed(&directory()))
+        .unwrap();
+    for name in ["Main", "Options", "Dialog"] {
+        let code = format!("Attribute VB_Name = \"{name}\"\r\nOption Explicit\r\n");
+        let mut stream = c.create_stream(format!("/apc/VBA/{name}")).unwrap();
+        stream.write_all(&[0xAA; 4]).unwrap();
+        stream.write_all(&compressed(code.as_bytes())).unwrap();
+    }
+    c.create_stream("/apc/VBA/_VBA_PROJECT")
+        .unwrap()
+        .write_all(&[0xcc, 0x61, 0x99, 0, 0, 1, 0, 77, 88])
+        .unwrap();
+    c.create_stream("/apc/VBA/__SRP_0")
+        .unwrap()
+        .write_all(b"old cache")
+        .unwrap();
+    c.create_storage("/apc/Dialog").unwrap();
+    c.create_stream("/apc/Dialog/f")
+        .unwrap()
+        .write_all(b"designer data")
+        .unwrap();
+    if signed {
+        c.create_stream("/apc/Signature")
+            .unwrap()
+            .write_all(b"signature data")
+            .unwrap();
+    }
+}
+
+#[test]
+fn compression_roundtrips_and_limits() {
+    for size in [
+        0, 1, 15, 16, 17, 255, 256, 257, 4095, 4096, 4097, 8193, 65535,
+    ] {
+        let data = (0..size)
+            .map(|p| b"Option Explicit\r\n"[p % 17])
+            .collect::<Vec<_>>();
+        let packed = compression::compress(&data).unwrap();
+        assert_eq!(compression::decompress(&packed, data.len()).unwrap(), data);
+    }
+    let mut n = 123456789u32;
+    let random: Vec<_> = (0..8192)
+        .map(|_| {
+            n ^= n << 13;
+            n ^= n >> 17;
+            n ^= n << 5;
+            n as u8
+        })
+        .collect();
+    let packed = compression::compress(&random).unwrap();
+    assert_eq!(
+        compression::decompress(&packed, random.len()).unwrap(),
+        random
+    );
+    assert!(compression::compress(&random[..4095]).is_err());
+}
+
+#[test]
+fn rebuild_multiple_components_and_preserve_designer() {
+    use std::io::Read;
+    let temp = Temp::new();
+    let input = temp.0.join("template.swp");
+    fixture(&input, 0, false);
+    let before = fs::read(&input).unwrap();
+    let original = inspect(&input).unwrap();
+    let sources = temp.0.join("sources");
+    extract(&original, &sources).unwrap();
+    let code = "Attribute VB_Name = \"Main\"\r\nOption Explicit\r\n' Привет\r\n";
+    fs::write(sources.join("0001_Main.bas"), code).unwrap();
+    let form = "Attribute VB_Name = \"Dialog\"\r\nOption Explicit\r\n' New form code\r\n";
+    fs::write(sources.join("0003_Dialog.frm.txt"), form).unwrap();
+    let output = temp.0.join("new.swp");
+    let report = rebuild::build(&input, &sources, &output).unwrap();
+    assert_eq!(report.modules, 3);
+    assert_eq!(report.changed, 2);
+    assert_eq!(report.removed_cache_streams, 1);
+    let new = inspect(&output).unwrap();
+    assert_eq!(new.sources[0].text, code);
+    assert_eq!(new.sources[1].text, original.sources[1].text);
+    assert_eq!(new.sources[2].text, form);
+    assert!(new.directory.modules.iter().all(|m| m.offset == 0));
+    let mut c = cfb::open(&output).unwrap();
+    let mut data = Vec::new();
+    c.open_stream("/apc/Dialog/f")
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
+    assert_eq!(data, b"designer data");
+    assert!(!c.is_stream("/apc/VBA/__SRP_0"));
+    assert_eq!(fs::read(&input).unwrap(), before);
+    assert!(rebuild::build(&input, &sources, &output).is_err());
+}
+
+#[test]
+fn rebuild_protection_signatures_and_errors() {
+    let temp = Temp::new();
+    let input = temp.0.join("template.swp");
+    let signed = temp.0.join("signed.swp");
+    let locked = temp.0.join("locked.swp");
+    fixture(&input, 0, false);
+    fixture(&signed, 0, true);
+    fixture(&locked, 4, false);
+    let source = temp.0.join("Main.bas");
+    let output = temp.0.join("output.swp");
+    fs::write(
+        &source,
+        "Attribute VB_Name = \"Main\"\nOption Explicit\n' okay\n",
+    )
+    .unwrap();
+    assert!(rebuild::replace(&signed, "Main", &source, &output).is_err());
+    assert!(rebuild::replace(&locked, "Main", &source, &output).is_err());
+    assert!(!output.exists());
+    fs::write(&source, "Attribute VB_Name = \"Other\"\nOption Explicit\n").unwrap();
+    assert!(rebuild::replace(&input, "Main", &source, &output).is_err());
+    fs::write(&source, "Attribute VB_Name = \"Main\"\n' 😀\n").unwrap();
+    assert!(rebuild::replace(&input, "Main", &source, &output).is_err());
+    assert!(!output.exists());
+    fs::write(&source, "Attribute VB_Name = \"Main\"\n' okay\n").unwrap();
+    assert_eq!(
+        rebuild::replace(&input, "Main", &source, &output)
+            .unwrap()
+            .changed,
+        1
+    );
 }
