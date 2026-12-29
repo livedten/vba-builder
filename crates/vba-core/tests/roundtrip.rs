@@ -1770,3 +1770,57 @@ fn batch_create_reports_partial_failure_without_overwriting() {
     assert!(!output.join("Beta.swp").exists());
     assert!(vba_core::batch::create_swp(&folder, &output).is_err());
 }
+
+#[test]
+fn host_kit_creates_reviewable_sources_and_all_reports() {
+    let temp = Temp::new();
+    let output = temp.0.join("kit");
+    let sha = vba_core::hostkit::create_kit(&output).unwrap();
+    let artifact = output.join("BuilderProbe.swp");
+    let p = inspect(&artifact).unwrap();
+    assert_eq!(p.sources.len(), 2);
+    assert_eq!(p.sources[0].name, "MainModule");
+    assert!(p.sources[0].text.contains("MsgBox"));
+    assert!(p.sources[1].text.contains("Value = 42"));
+    assert_eq!(fs::read_dir(output.join("reports")).unwrap().count(), 8);
+    let summary =
+        vba_core::hostkit::check_report(&output.join("reports/solidworks-basic.toml"), &artifact)
+            .unwrap();
+    assert!(summary.hash_matches);
+    assert_eq!(summary.not_run, 8);
+    assert!(!summary.all_reported_pass());
+    assert!(!summary.metadata_complete);
+    assert_eq!(sha.len(), 64);
+    assert!(
+        vba_core::hostkit::check_report(&output.join("reports/excel-basic.toml"), &artifact)
+            .is_err()
+    );
+    let before = fs::read(&artifact).unwrap();
+    assert!(vba_core::hostkit::create_kit(&output).is_err());
+    assert_eq!(fs::read(&artifact).unwrap(), before);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn windows_reference_audit_reads_registry_without_writing() {
+    let temp = Temp::new();
+    let manifest = create_fixture(&temp, &format!("{CREATE_MANIFEST}{CREATE_REFERENCE}"));
+    let file = temp.0.join("synthetic.bin");
+    vba_core::create::build(&manifest, &file).unwrap();
+    let before = fs::read(&file).unwrap();
+    let audit = vba_core::reference_audit::audit(&file).unwrap();
+    assert_eq!(audit.entries.len(), 1);
+    // Deliberately synthetic GUID: the CI host is not expected to register it.
+    assert_eq!(
+        audit.entries[0].registration,
+        vba_core::reference_audit::Registration::Missing
+    );
+    assert!(!audit.all_exact());
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[test]
+fn registry_audit_refuses_unsupported_platform() {
+    assert!(vba_core::reference_audit::audit(std::path::Path::new("not-read.bin")).is_err());
+}

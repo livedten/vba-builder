@@ -101,3 +101,30 @@ file selectors, explicit output paths and a result log for the common
 operations. CLI command mapping is tested headlessly; native GUI rendering and
 interactive workflows still require desktop testing. This is a lightweight
 preview, not the planned native Rust GUI.
+
+## Local registry diagnosis and native testing
+
+```powershell
+vba-builder audit-references MyMacro.swp
+vba-builder make-host-kit HostKit
+vba-builder check-host-report HostKit/reports/solidworks-basic.toml HostKit/BuilderProbe.swp
+```
+
+The registry auditor runs only on Windows x64 and accepts Win64 VBA projects,
+including canonical Office containers. It queries the exact TypeLib GUID,
+hexadecimal version and LCID using the 64-bit registry view. A neutral LCID,
+Win32-only registration, missing entry, unsupported reference or unreadable
+entry is explicitly distinguished. It compares registered and declared path
+text without expanding variables, opening any path, loading COM/DLLs,
+changing registry keys or automatically selecting another version.
+An exact registration is **not** proof that a library file exists or loads.
+Microsoft Forms control records may report the original typelib registration,
+but control binding requires review. The strict command returns nonzero for
+any non-exact registered path, unsupported/control entry, or empty reference
+set. No local registered path is printed.
+
+The test kit contains only synthetic reviewed source, an experimental SWP,
+an Office replacement module, and basic/forms reports for SOLIDWORKS, Excel,
+Word and PowerPoint. Every case starts not-run. See HOST_TEST.md. The report
+checker requires matching artifact SHA-256, builder version, host metadata
+and observations, but never certifies compatibility from a report alone.

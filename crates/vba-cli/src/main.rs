@@ -3,7 +3,7 @@ use std::{env, path::Path, process::ExitCode};
 
 fn help() {
     println!(
-        "VBA Builder {}\n\nUSAGE:\n  vba-builder create-project <manifest.toml> <new.bin>\n  vba-builder create-swp <manifest.toml> <new.swp>\n  vba-builder office-inspect <file.xlsm|docm|pptm>\n  vba-builder office-extract <file> <new.bin>\n  vba-builder office-replace <file> <module> <source> <new-file>\n  vba-builder list-references <file>\n  vba-builder add-reference <template> <reference.toml> <new-output>\n  vba-builder remove-reference <template> <name> <new-output>\n  vba-builder copy-references <template> <donor> <new-output>\n  vba-builder batch-validate <directory>\n  vba-builder batch-create-swp <projects-directory> <new-output-directory>\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder remove-form <template> <name> <new-output>\n  vba-builder add-form <template> <donor> <name> <new-output>\n  vba-builder add-vbe-form <template> <form.frm> <form.frx> <code-page> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n  vba-builder export-project <template> <new-directory>\n  vba-builder build-project <template> <project-directory> <new-output>\n  vba-builder export-class <template> <name> <new.cls> [--native]\n  vba-builder add-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder replace-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder export-form <template> <name> <new-directory>\n  vba-builder verify-form <template> <name> <snapshot-directory>\n  vba-builder export-vbe-form <template> <name> <new-directory>\n  vba-builder verify-vbe-form <form.frm> <form.frx> <code-page>\n  vba-builder extract-vbe-form-code <form.frm> <form.frx> <code-page> <new-code-file>\n  vba-builder replace-vbe-form <template> <name> <form.frm> <form.frx> <new-output>\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
+        "VBA Builder {}\n\nUSAGE:\n  vba-builder create-project <manifest.toml> <new.bin>\n  vba-builder create-swp <manifest.toml> <new.swp>\n  vba-builder office-inspect <file.xlsm|docm|pptm>\n  vba-builder office-extract <file> <new.bin>\n  vba-builder office-replace <file> <module> <source> <new-file>\n  vba-builder list-references <file>\n  vba-builder audit-references <file>\n  vba-builder make-host-kit <new-directory>\n  vba-builder check-host-report <report.toml> <tested-artifact>\n  vba-builder add-reference <template> <reference.toml> <new-output>\n  vba-builder remove-reference <template> <name> <new-output>\n  vba-builder copy-references <template> <donor> <new-output>\n  vba-builder batch-validate <directory>\n  vba-builder batch-create-swp <projects-directory> <new-output-directory>\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder remove-form <template> <name> <new-output>\n  vba-builder add-form <template> <donor> <name> <new-output>\n  vba-builder add-vbe-form <template> <form.frm> <form.frx> <code-page> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n  vba-builder export-project <template> <new-directory>\n  vba-builder build-project <template> <project-directory> <new-output>\n  vba-builder export-class <template> <name> <new.cls> [--native]\n  vba-builder add-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder replace-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder export-form <template> <name> <new-directory>\n  vba-builder verify-form <template> <name> <snapshot-directory>\n  vba-builder export-vbe-form <template> <name> <new-directory>\n  vba-builder verify-vbe-form <form.frm> <form.frx> <code-page>\n  vba-builder extract-vbe-form-code <form.frm> <form.frx> <code-page> <new-code-file>\n  vba-builder replace-vbe-form <template> <name> <form.frm> <form.frx> <new-output>\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -41,6 +41,43 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "Rebuilt embedded VBA: {} modules ({} changed). Other Office part payloads verified; host test required.",
                 r.modules, r.changed
             );
+        }
+        ("audit-references", 2) => {
+            let report = vba_core::reference_audit::audit(Path::new(&args[1]))?;
+            for entry in &report.entries {
+                println!(
+                    "{:?} [{}] {:?}: {:?}; path {:?}",
+                    entry.name, entry.kind, entry.identity, entry.registration, entry.path_relation
+                );
+            }
+            println!(
+                "{} references; registry metadata only, no DLL loading, file probing or host binding.",
+                report.entries.len()
+            );
+            if !report.all_exact() {
+                return Err(
+                    "one or more references require manual review (or none are declared)".into(),
+                );
+            }
+        }
+        ("make-host-kit", 2) => {
+            let sha = vba_core::hostkit::create_kit(Path::new(&args[1]))?;
+            println!(
+                "Created experimental host test kit; BuilderProbe.swp SHA-256: {sha}. Follow HOST_TEST.md. No host launched."
+            );
+        }
+        ("check-host-report", 3) => {
+            let r = vba_core::hostkit::check_report(Path::new(&args[1]), Path::new(&args[2]))?;
+            println!(
+                "Manually reported: {} pass, {} fail, {} not run; metadata complete: {}; artifact hash matches: {}.",
+                r.passed, r.failed, r.not_run, r.metadata_complete, r.hash_matches
+            );
+            println!(
+                "This checks completeness and fingerprint only, not the truth of reported observations."
+            );
+            if !r.all_reported_pass() {
+                return Err("host report incomplete, failed or mismatched".into());
+            }
         }
         ("list-references", 2) => {
             let p = vba_core::inspect(Path::new(&args[1]))?;

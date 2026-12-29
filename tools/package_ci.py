@@ -54,6 +54,7 @@ def package() -> None:
         "vba_builder_gui.py": ((ROOT / "tools/vba_builder_gui.py").read_bytes(), 0o644),
         "WORKFLOWS.md": ((ROOT / "docs/WORKFLOWS.md").read_bytes(), 0o644),
         "CREATE.md": ((ROOT / "docs/CREATE.md").read_bytes(), 0o644),
+        "HOST_TEST.md": ((ROOT / "docs/HOST_TEST.md").read_bytes(), 0o644),
         "COMPATIBILITY.md": ((ROOT / "docs/COMPATIBILITY.md").read_bytes(), 0o644),
         "BUILD-INFO.txt": (
             (

@@ -2,9 +2,11 @@
 
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Status: 0.6.0-alpha.1 — experimental SWP creation, Office package adapter, references and batch tools, not a VBA compiler.**
+**Status: 0.6.1-alpha.1 — experimental SWP creation, Office package adapter, references and batch tools, not a VBA compiler.**
 
 ## Current scope
+
+- Read-only Win64 type-library registry audit, local native-host fixture generator and fingerprint-checked acceptance report templates. See [native test guide](docs/HOST_TEST.md).
 
 - Experimental template-free SWP generation, existing XLSM/DOCM/PPTM package inspection, extraction and module source replacement, explicit reference editing/copy, batch creation/validation and optional Tk GUI preview. See [workflows](docs/WORKFLOWS.md) and [host compatibility matrix](docs/COMPATIBILITY.md).
 

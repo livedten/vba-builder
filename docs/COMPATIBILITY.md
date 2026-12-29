@@ -1,6 +1,6 @@
 # Native host compatibility and 1.0 release gate
 
-Status for 0.6.0-alpha.1: experimental. **No native VBA host has yet passed
+Status for 0.6.1-alpha.1: experimental. **No native VBA host has yet passed
 the complete acceptance suite.** Rust tests and CI builds do not establish
 VBE compatibility.
 
@@ -12,6 +12,8 @@ VBE compatibility.
 | PowerPoint Windows x64 | PPTM | Synthetic canonical ZIP, VBA part extract and source replacement | Pending |
 | Access / AutoCAD | ACCDB / DVB | Research only; no claimed adapter | Not supported |
 | 32-bit VBA / Mac VBA hosts | Other variants | No native acceptance | Not supported by the Win64 creation profile |
+
+The local [acceptance kit](HOST_TEST.md) creates source files, an experimental SWP and eight host/profile report templates. The report checker verifies completeness and artifact SHA-256 only; manual evidence is not independently verified.
 
 ## Manual native acceptance (one clean copy, one known-good host)
 

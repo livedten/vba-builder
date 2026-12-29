@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1-alpha.1 — 2026-12-30
+
+- Add read-only Windows x64 registered type-library audit using exact LIBID GUID, hexadecimal version and LCID; distinguish neutral locale, Win32-only, absent, unreadable and unsupported records. No file loading, network lookup, registry writes or automatic binding.
+- Add make-host-kit with original harmless BAS/CLS sources, generated experimental SWP, Office replacement source and eight not-run basic/forms report templates.
+- Add check-host-report for schema completeness, exact artifact SHA-256 and manual observations; it cannot attest that host execution occurred.
+- Extend GUI command mapping, package instructions and regression tests; native compatibility gates remain pending.
+
 ## 0.6.0-alpha.1 — 2026-12-29
 
 - Create experimental APC/SWP directly from BAS/CLS sources and the creation manifest; empirically observed empty signature envelope, no host test.
