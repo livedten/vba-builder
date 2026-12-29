@@ -943,3 +943,180 @@ fn remove_form_rejects_protected_missing_or_ambiguous_designer() {
     assert!(structure::remove_form(&input, "Main", &output).is_err());
     assert!(!output.exists());
 }
+
+fn edit_dir(input: &std::path::Path, edit: impl FnOnce(&mut Vec<u8>)) {
+    use std::io::Read;
+    let mut c = cfb::open_rw(input).unwrap();
+    let mut stream = c.open_stream("/apc/VBA/dir").unwrap();
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes).unwrap();
+    let mut raw = compression::decompress(&bytes, 1024 * 1024).unwrap();
+    edit(&mut raw);
+    use std::io::{Seek, SeekFrom};
+    stream.seek(SeekFrom::Start(0)).unwrap();
+    stream.set_len(0).unwrap();
+    stream
+        .write_all(&compression::compress(&raw).unwrap())
+        .unwrap();
+}
+
+fn add_reference(input: &std::path::Path, count: u16, library: &[u8]) {
+    edit_dir(input, |raw| {
+        let marker = [0x0f, 0, 2, 0, 0, 0, count as u8, 0, 0x13, 0];
+        let pos = raw.windows(marker.len()).position(|w| w == marker).unwrap();
+        let mut reference = Vec::new();
+        reference.extend((library.len() as u32).to_le_bytes());
+        reference.extend(library);
+        reference.extend([0; 6]);
+        let mut data = Vec::new();
+        record(&mut data, 0x0d, &reference);
+        raw.splice(pos..pos, data);
+    });
+}
+
+#[test]
+fn import_form_preserves_donor_resources_and_target_components() {
+    use std::io::Read;
+    use vba_core::{forms, structure};
+    let temp = Temp::new();
+    let donor = temp.0.join("donor.swp");
+    removable_form(&donor, 0, false);
+    add_reference(&donor, 3, b"synthetic-library");
+    {
+        let mut c = cfb::open_rw(&donor).unwrap();
+        c.set_storage_clsid(
+            "/apc/Dialog",
+            "c62a69f0-16dc-11ce-9e98-00aa00574a4f".parse().unwrap(),
+        )
+        .unwrap();
+        c.set_state_bits("/apc/Dialog", 99).unwrap();
+        c.set_state_bits("/apc/Dialog/i01", 123).unwrap();
+        c.set_state_bits("/apc/Dialog/i01/o", 42).unwrap();
+        c.set_state_bits("/apc/VBA/Dialog", 17).unwrap();
+        c.create_storage("/apc/Dialog/empty").unwrap();
+        c.create_stream("/apc/Dialog/i01/f").unwrap();
+        c.flush().unwrap();
+    }
+    let donor_before = fs::read(&donor).unwrap();
+    let target = temp.0.join("target.swp");
+    structure::remove_form(&donor, "Dialog", &target).unwrap();
+    let code = temp.0.join("main.bas");
+    fs::write(
+        &code,
+        "Attribute VB_Name = \"Main\"\r\nOption Explicit\r\n' target only\r\n",
+    )
+    .unwrap();
+    let target2 = temp.0.join("target-edited.swp");
+    rebuild::replace(&target, "Main", &code, &target2).unwrap();
+    let target_before = fs::read(&target2).unwrap();
+    let target_sources = inspect(&target2).unwrap().sources;
+    let bundle = temp.0.join("snapshot");
+    let manifest = forms::export(&donor, "Dialog", &bundle).unwrap();
+    let output = temp.0.join("imported.swp");
+    let report = structure::add_form(&target2, &donor, "Dialog", &output).unwrap();
+    assert_eq!(report.modules, 3);
+    let imported = inspect(&output).unwrap();
+    assert_eq!(imported.directory.references, 1);
+    assert_eq!(imported.sources.len(), 3);
+    assert_eq!(imported.sources[2].name, "Dialog");
+    assert_eq!(imported.sources[2].kind, Kind::Form);
+    assert_eq!(
+        imported.sources[2].text,
+        inspect(&donor).unwrap().sources[2].text
+    );
+    for (a, b) in imported.sources.iter().zip(&target_sources) {
+        assert_eq!((&a.name, a.kind, &a.text), (&b.name, b.kind, &b.text));
+    }
+    assert_eq!(forms::verify(&output, "Dialog", &bundle).unwrap(), manifest);
+    let mut c = cfb::open(&output).unwrap();
+    assert_eq!(c.entry("/apc/VBA/Dialog").unwrap().state_bits(), 17);
+    let mut project = String::new();
+    c.open_stream("/apc/PROJECT")
+        .unwrap()
+        .read_to_string(&mut project)
+        .unwrap();
+    assert!(project.contains("BaseClass=Dialog\r\n"));
+    assert!(!project.contains("Dialog=1, 2, 3, 4, C"));
+    assert!(!c.exists("/apc/VBA/__SRP_0"));
+    let mut wm = Vec::new();
+    c.open_stream("/apc/PROJECTwm")
+        .unwrap()
+        .read_to_end(&mut wm)
+        .unwrap();
+    let mut expected = Vec::new();
+    for name in ["Main", "Options", "Dialog"] {
+        expected.extend(name.as_bytes());
+        expected.push(0);
+        expected.extend(unicode(name));
+        expected.extend([0, 0]);
+    }
+    expected.extend([0, 0]);
+    assert_eq!(wm, expected);
+    assert_eq!(fs::read(&donor).unwrap(), donor_before);
+    assert_eq!(fs::read(&target2).unwrap(), target_before);
+    let saved = fs::read(&output).unwrap();
+    assert!(structure::add_form(&target2, &donor, "Dialog", &output).is_err());
+    assert_eq!(fs::read(&output).unwrap(), saved);
+}
+
+#[test]
+fn import_form_refuses_incompatible_or_unsafe_inputs() {
+    use vba_core::structure;
+    let temp = Temp::new();
+    let base = temp.0.join("base.swp");
+    removable_form(&base, 0, false);
+    let target = temp.0.join("target.swp");
+    structure::remove_form(&base, "Dialog", &target).unwrap();
+    let out = temp.0.join("not-created.swp");
+    for scenario in 0..8 {
+        let donor = temp.0.join(format!("donor-{scenario}.swp"));
+        removable_form(&donor, if scenario == 0 { 4 } else { 0 }, scenario == 1);
+        match scenario {
+            2 => edit_dir(&donor, |raw| {
+                raw[6..10].copy_from_slice(&1u32.to_le_bytes())
+            }),
+            3 => edit_dir(&donor, |raw| {
+                let cp = [3, 0, 2, 0, 0, 0, 0xe3, 4];
+                let pos = raw.windows(cp.len()).position(|w| w == cp).unwrap();
+                raw[pos + 6..pos + 8].copy_from_slice(&1252u16.to_le_bytes());
+            }),
+            4 => add_reference(&donor, 3, b"different-library"),
+            5 => {
+                let mut c = cfb::open_rw(&donor).unwrap();
+                c.remove_stream("/apc/Dialog/f").unwrap();
+            }
+            6 => {
+                let mut c = cfb::open_rw(&donor).unwrap();
+                c.set_storage_clsid(
+                    "/apc/Dialog",
+                    "11111111-1111-1111-1111-111111111111".parse().unwrap(),
+                )
+                .unwrap();
+            }
+            7 => {
+                let mut c = cfb::open_rw(&donor).unwrap();
+                let mut s = c.open_stream("/apc/Dialog/\u{3}VBFrame").unwrap();
+                s.set_len(0).unwrap();
+                s.write_all(b"VERSION 5.00\r\nBegin {C62A69F0-16DC-11CE-9E98-00AA00574A4F} Other\r\nEnd\r\n").unwrap();
+            }
+            _ => {}
+        }
+        let donor_before = fs::read(&donor).unwrap();
+        let target_before = fs::read(&target).unwrap();
+        assert!(
+            structure::add_form(&target, &donor, "Dialog", &out).is_err(),
+            "scenario {scenario}"
+        );
+        assert!(!out.exists());
+        assert_eq!(fs::read(&donor).unwrap(), donor_before);
+        assert_eq!(fs::read(&target).unwrap(), target_before);
+    }
+    assert!(structure::add_form(&base, &base, "Dialog", &out).is_err());
+    assert!(structure::add_form(&target, &base, "dialog", &out).is_err());
+    let mut c = cfb::open_rw(&target).unwrap();
+    c.create_storage("/apc/Dialog").unwrap();
+    c.flush().unwrap();
+    drop(c);
+    assert!(structure::add_form(&target, &base, "Dialog", &out).is_err());
+    assert!(!out.exists());
+}

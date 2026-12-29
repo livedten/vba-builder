@@ -1,12 +1,12 @@
 //! Experimental edits of standard modules, ordinary classes and existing UserForms in standalone CFB VBA projects.
 use crate::{
     Error, Kind, MAX_FILE, MAX_PROJECT, MAX_STREAM, Project, Result, compression, decode, dir,
-    encoding, inspect_container, read_stream, rebuild,
+    encoding, forms, inspect_container, read_stream, rebuild, vbeform,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{Cursor, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 type Container = cfb::CompoundFile<Cursor<Vec<u8>>>;
@@ -24,6 +24,10 @@ enum Edit<'a> {
         source: &'a Path,
         class: bool,
         native: bool,
+    },
+    AddForm {
+        donor: &'a Path,
+        name: &'a str,
     },
     Remove {
         name: &'a str,
@@ -412,9 +416,9 @@ fn form_root(c: &mut Container, p: &Project, i: usize) -> Result<std::path::Path
     Ok(root)
 }
 
-fn inventory<F: std::io::Read + std::io::Seek>(
-    c: &cfb::CompoundFile<F>,
-) -> BTreeMap<std::path::PathBuf, (bool, String, u32)> {
+type Inventory = BTreeMap<PathBuf, (bool, String, u32)>;
+
+fn inventory<F: std::io::Read + std::io::Seek>(c: &cfb::CompoundFile<F>) -> Inventory {
     c.walk()
         .map(|e| {
             (
@@ -425,23 +429,19 @@ fn inventory<F: std::io::Read + std::io::Seek>(
         .collect()
 }
 
-fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
-    // Use the already-tested template serializer to clear all performance caches and verify preservation.
-    let (baseline, _) = rebuild::serialize(template, |_| Ok(BTreeMap::new()))?;
-    let mut c = cfb::CompoundFile::open(Cursor::new(baseline.clone()))?;
-    let p = inspect_container(&mut c)?;
+/// Verify PROJECT and PROJECTwm match the dir metadata in each input.
+fn project_maps(
+    c: &mut Container,
+    p: &Project,
+    d: &dir::Directory,
+) -> Result<(String, Vec<String>, Vec<String>)> {
     let parent = p
         .storage
         .parent()
-        .ok_or_else(|| Error::format("project root missing"))?;
-    let project_path = parent.join("PROJECT");
-    let wm_path = parent.join("PROJECTwm");
-    let dpath = p.storage.join("dir");
-    let meta = compression::decompress(&read_stream(&mut c, &dpath)?, MAX_STREAM as usize)?;
-    let d = dir::parse(&meta)?;
+        .ok_or_else(|| Error::format("missing project root"))?;
     let cp = d.codepage;
-    let mut names: Vec<_> = d.modules.iter().map(|m| m.name.clone()).collect();
-    let declarations = decode(&read_stream(&mut c, &project_path)?, cp)?;
+    let names: Vec<_> = d.modules.iter().map(|m| m.name.clone()).collect();
+    let declarations = decode(&read_stream(c, &parent.join("PROJECT"))?, cp)?;
     let original_declarations = module_declarations(&declarations);
     let project_names: Vec<_> = original_declarations
         .iter()
@@ -467,7 +467,7 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
             ));
         }
     }
-    let wm_original = read_stream(&mut c, &wm_path)?;
+    let wm_original = read_stream(c, &parent.join("PROJECTwm"))?;
     // Some native APC files put PROJECTwm in PROJECT declaration order rather than dir
     // order. Preserve the observed ordering if and only if both lists have identical
     // identities and every name map byte matches one of these two known layouts.
@@ -480,6 +480,173 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
             "PROJECTwm does not match either known module ordering",
         ));
     };
+    Ok((declarations, project_names, wm_names))
+}
+
+struct FormImport {
+    snapshot: forms::Snapshot,
+    record: Vec<u8>,
+    code_state_bits: u32,
+}
+
+fn load_form(
+    donor: &Path,
+    name: &str,
+    target: &dir::Directory,
+    target_meta: &[u8],
+) -> Result<FormImport> {
+    // This also enforces donor protection/signature checks and removes stale code caches
+    // in memory without modifying either input file.
+    let (data, _) = rebuild::serialize(donor, |_| Ok(BTreeMap::new()))?;
+    let mut c = cfb::CompoundFile::open(Cursor::new(data))?;
+    let p = inspect_container(&mut c)?;
+    let meta = compression::decompress(
+        &read_stream(&mut c, &p.storage.join("dir"))?,
+        MAX_STREAM as usize,
+    )?;
+    let d = dir::parse(&meta)?;
+    if d.codepage != target.codepage
+        || d.system_kind != target.system_kind
+        || meta[d.references_start..d.references_end]
+            != target_meta[target.references_start..target.references_end]
+    {
+        return Err(Error::format(
+            "donor and target code page, platform or reference records differ",
+        ));
+    }
+    project_maps(&mut c, &p, &d)?;
+    let i = p
+        .sources
+        .iter()
+        .position(|s| s.name == name && s.kind == Kind::Form)
+        .ok_or_else(|| Error::format("donor UserForm not found with exact name"))?;
+    let module = &d.modules[i];
+    if module.readonly || module.procedural || module.stream != module.name {
+        return Err(Error::format(
+            "unsupported donor form module identity or flags",
+        ));
+    }
+    let mut canonical_names = Vec::new();
+    names_record(&mut canonical_names, name);
+    if meta[module.record_start..module.names_end] != canonical_names {
+        return Err(Error::format(
+            "donor ANSI and Unicode identity records are not canonical",
+        ));
+    }
+    let snapshot = forms::snapshot_container(&mut c, name)?;
+    let root = snapshot
+        .designer
+        .entries
+        .iter()
+        .find(|e| e.path.is_empty() && e.kind == "storage")
+        .ok_or_else(|| Error::format("missing donor designer root"))?;
+    vbeform::verify_internal_class(&root.clsid)?;
+    let frame = snapshot
+        .designer
+        .entries
+        .iter()
+        .find(|e| e.path == ["\u{3}VBFrame"] && e.kind == "stream")
+        .ok_or_else(|| Error::format("missing exact internal designer frame"))?;
+    let frame_data = snapshot
+        .blobs
+        .iter()
+        .find(|(f, _)| Some(f) == frame.file.as_ref())
+        .ok_or_else(|| Error::format("missing internal designer frame bytes"))?;
+    vbeform::verify_internal_identity(&decode(&frame_data.1, d.codepage)?, name)?;
+    vbeform::check_identity(&snapshot.code, name)?;
+    let entry = c.entry(p.storage.join(&module.stream))?;
+    if !entry.is_stream() || entry.clsid().to_string() != "00000000-0000-0000-0000-000000000000" {
+        return Err(Error::format("unsupported donor code stream metadata"));
+    }
+    let mut record = meta[module.record_start..module.record_end].to_vec();
+    let cookie = module.cookie_position - module.record_start;
+    record[cookie..cookie + 2].copy_from_slice(&0xffffu16.to_le_bytes());
+    Ok(FormImport {
+        snapshot,
+        record,
+        code_state_bits: entry.state_bits(),
+    })
+}
+
+// Map each logical entry to the destination and preserve storage classes and state bits.
+fn install_form(
+    c: &mut Container,
+    root: &Path,
+    snapshot: &forms::Snapshot,
+    expected_entries: &mut Inventory,
+    expected: &mut BTreeSet<PathBuf>,
+    added: &mut BTreeSet<PathBuf>,
+) -> Result<()> {
+    let blobs: BTreeMap<_, _> = snapshot
+        .blobs
+        .iter()
+        .map(|(f, b)| (f.as_str(), b))
+        .collect();
+    for e in &snapshot.designer.entries {
+        let mut path = root.to_path_buf();
+        for part in &e.path {
+            if !matches!(
+                Path::new(part).components().collect::<Vec<_>>().as_slice(),
+                [std::path::Component::Normal(_)]
+            ) || part.contains(['/', '\\', ':', '\0'])
+            {
+                return Err(Error::format("unsupported designer path component"));
+            }
+            path.push(part);
+        }
+        let is_stream = e.kind == "stream";
+        if c.exists(&path)
+            || expected_entries
+                .insert(path.clone(), (is_stream, e.clsid.clone(), e.state_bits))
+                .is_some()
+        {
+            return Err(Error::format("designer entry collision"));
+        }
+        if is_stream {
+            if e.clsid != "00000000-0000-0000-0000-000000000000" {
+                return Err(Error::format("unsupported designer stream class"));
+            }
+            let bytes = e
+                .file
+                .as_deref()
+                .and_then(|f| blobs.get(f))
+                .ok_or_else(|| Error::format("missing donor designer stream"))?;
+            c.create_stream(&path)?.write_all(bytes)?;
+            expected.insert(path.clone());
+            added.insert(path.clone());
+        } else if e.kind == "storage" {
+            c.create_storage(&path)?;
+            c.set_storage_clsid(
+                &path,
+                e.clsid
+                    .parse()
+                    .map_err(|_| Error::format("invalid designer storage class"))?,
+            )?;
+        } else {
+            return Err(Error::format("unsupported designer entry type"));
+        }
+        c.set_state_bits(&path, e.state_bits)?;
+    }
+    Ok(())
+}
+
+fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
+    // Use the already-tested template serializer to clear all performance caches and verify preservation.
+    let (baseline, _) = rebuild::serialize(template, |_| Ok(BTreeMap::new()))?;
+    let mut c = cfb::CompoundFile::open(Cursor::new(baseline.clone()))?;
+    let p = inspect_container(&mut c)?;
+    let parent = p
+        .storage
+        .parent()
+        .ok_or_else(|| Error::format("project root missing"))?;
+    let project_path = parent.join("PROJECT");
+    let wm_path = parent.join("PROJECTwm");
+    let dpath = p.storage.join("dir");
+    let meta = compression::decompress(&read_stream(&mut c, &dpath)?, MAX_STREAM as usize)?;
+    let d = dir::parse(&meta)?;
+    let cp = d.codepage;
+    let mut names: Vec<_> = d.modules.iter().map(|m| m.name.clone()).collect();
+    let (declarations, project_names, wm_names) = project_maps(&mut c, &p, &d)?;
     let mut texts: Vec<_> = p.sources.iter().map(|s| s.text.clone()).collect();
     let mut kinds: Vec<_> = p.sources.iter().map(|s| s.kind).collect();
     let mut index = None;
@@ -488,6 +655,7 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
     let mut new_code = None;
     let edited_kind;
     let mut removed_designer = None;
+    let mut imported_form = None;
     match edit {
         Edit::Add {
             name,
@@ -513,6 +681,21 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
             kinds.push(edited_kind);
             new_name = Some(name);
             new_code = Some(text);
+        }
+        Edit::AddForm { donor, name } => {
+            ensure_available(&c, &p, name)?;
+            if names.len() >= 4096 {
+                return Err(Error::format("module limit exceeded"));
+            }
+            host_guard(&mut c, parent, &[name])?;
+            let form = load_form(donor, name, &d, &meta)?;
+            edited_kind = Kind::Form;
+            names.push(name.to_owned());
+            texts.push(form.snapshot.code.clone());
+            kinds.push(edited_kind);
+            new_name = Some(name);
+            new_code = Some(form.snapshot.code.clone());
+            imported_form = Some(form);
         }
         Edit::Remove { name, form } => {
             checked_name(name)?;
@@ -595,7 +778,9 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
             metadata.extend(&meta[m.record_start..m.record_end]);
         }
     }
-    if index.is_none() {
+    if let Some(form) = &imported_form {
+        metadata.extend(&form.record);
+    } else if index.is_none() {
         module_record(
             &mut metadata,
             new_name.ok_or_else(|| Error::format("missing new module"))?,
@@ -627,6 +812,7 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
     let mut modified = BTreeSet::from([dpath.clone(), project_path.clone(), wm_path.clone()]);
     let mut expected = before_paths.clone();
     let mut expected_entries = inventory(&c);
+    let mut added_streams = BTreeSet::new();
     if let Some(root) = &removed_designer {
         expected.retain(|path| !path.starts_with(root));
         expected_entries.retain(|path, _| !path.starts_with(root));
@@ -644,12 +830,27 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
         let source = compression::compress(&encode(&text, cp)?)?;
         c.create_stream(&path)?.write_all(&source)?;
         expected.insert(path.clone());
+        if let Some(form) = &imported_form {
+            c.set_state_bits(&path, form.code_state_bits)?;
+        }
         let entry = c.entry(&path)?;
         expected_entries.insert(
             path.clone(),
             (true, entry.clsid().to_string(), entry.state_bits()),
         );
         modified.insert(path);
+    }
+    if let Some(form) = &imported_form {
+        let root = parent.join(&form.snapshot.designer.stream_name);
+        install_form(
+            &mut c,
+            &root,
+            &form.snapshot,
+            &mut expected_entries,
+            &mut expected,
+            &mut added_streams,
+        )?;
+        modified.extend(added_streams);
     }
     rebuild::rewrite_stream(&mut c, &dpath, &compression::compress(&metadata)?)?;
     rebuild::rewrite_stream(&mut c, &project_path, &encode(&updated, cp)?)?;
@@ -674,6 +875,21 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
     {
         return Err(Error::format("structural edit verification failed"));
     }
+    if let Some(form) = &imported_form {
+        let snapshot = forms::snapshot_container(&mut verified, &form.snapshot.designer.module)?;
+        if snapshot.designer != form.snapshot.designer
+            || snapshot.code != form.snapshot.code
+            || snapshot.blobs != form.snapshot.blobs
+            || verified
+                .entry(p.storage.join(&form.snapshot.designer.stream_name))?
+                .state_bits()
+                != form.code_state_bits
+        {
+            return Err(Error::format(
+                "imported UserForm snapshot verification failed",
+            ));
+        }
+    }
     let mut before = cfb::CompoundFile::open(Cursor::new(baseline))?;
     let mut preserved_streams = 0;
     for path in expected.difference(&modified) {
@@ -688,6 +904,11 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
         preserved_streams,
         bytes: bytes.len(),
     })
+}
+
+/// Import an existing compatible UserForm from a second standalone VBA project.
+pub fn add_form(template: &Path, donor: &Path, name: &str, output: &Path) -> Result<Report> {
+    run(template, output, Edit::AddForm { donor, name })
 }
 
 pub fn add(template: &Path, name: &str, source: &Path, output: &Path) -> Result<Report> {

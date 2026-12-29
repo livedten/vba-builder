@@ -1,4 +1,4 @@
-# Component management (0.4.3-alpha.1)
+# Component management (0.4.4-alpha.1)
 
 These operations serialize copies of existing unlocked standalone CFB VBA projects. No VBA code is executed and the original file is not modified.
 
@@ -49,10 +49,25 @@ obvious references in unknown streams outside the removed subtree, including
 other designers. It does not rewrite VBA references; compilation in the host
 is required. Only conservative ASCII identifiers are supported for deletion.
 
+## Add a form from a compatible donor
+
+```powershell
+vba-builder.exe add-form Template.swp Donor.swp Dialog Added.swp
+```
+
+The exact donor form name and its supported designer subtype are required.
+Both containers must be unlocked and have the same project code page,
+platform and byte-identical reference records. The form's complete designer
+tree, code and module metadata are copied into a new output. The code cache
+cookie and offsets are reset. Existing target components are retained. The
+form is not renamed and library references, calls to other modules, host
+metadata and compiled caches from the donor are not imported automatically.
+See [form workflows](FORMS.md).
+
 ## Safety and scope
 
-- Existing, writable standard modules, supported ordinary classes and explicitly supported UserForm deletion. New names are conservative ASCII identifiers of at most 31 characters. Reserved names/collisions are rejected; the host compiler is the final authority on VBA identifiers.
-- Form creation/renaming and document structural changes are not supported. Unsupported class attributes and designer-backed classes are rejected for structural changes. Ordinary code edits of existing classes/forms remain supported through build/replace. See [class files](PROJECT.md).
+- Existing, writable standard modules, supported ordinary classes and explicitly supported UserForm import/deletion. New names are conservative ASCII identifiers of at most 31 characters. Reserved names/collisions are rejected; the host compiler is the final authority on VBA identifiers.
+- Form creation directly from a standalone FRM/FRX pair, form renaming and document structural changes are not supported. Unsupported class attributes and designer-backed classes are rejected for structural changes. Ordinary code edits of existing classes/forms remain supported through build/replace. See [class files](PROJECT.md).
 - Exact PROJECT/PROJECTwm identity checks; native alternate ordering is preserved when the map matches one known ordering byte-for-byte.
 - The builder refuses obvious references to changed names in opaque host streams instead of trying to edit undocumented metadata. This check is conservative, not a complete host dependency analysis.
 - Protected projects, unknown signature streams, unsupported encoding and pre-existing output files are rejected.

@@ -47,7 +47,14 @@ fn hash(data: &[u8]) -> String {
 pub(crate) fn snapshot(template: &Path, name: &str) -> Result<Snapshot> {
     let bytes = rebuild::load(template, MAX_FILE)?;
     let mut c = cfb::CompoundFile::open(Cursor::new(bytes))?;
-    let p = inspect_container(&mut c)?;
+    snapshot_container(&mut c, name)
+}
+
+pub(crate) fn snapshot_container<F: std::io::Read + std::io::Seek>(
+    c: &mut cfb::CompoundFile<F>,
+    name: &str,
+) -> Result<Snapshot> {
+    let p = inspect_container(c)?;
     let mut matches = p
         .sources
         .iter()
@@ -118,7 +125,7 @@ pub(crate) fn snapshot(template: &Path, name: &str) -> Result<Snapshot> {
     let mut total = 0u64;
     for (path, full, is_stream, clsid, state_bits, length) in raw {
         let (file, sha256) = if is_stream {
-            let bytes = read_stream(&mut c, &full)?;
+            let bytes = read_stream(c, &full)?;
             if bytes.len() as u64 != length {
                 return Err(Error::format("designer stream length mismatch"));
             }

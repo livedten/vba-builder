@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.4-alpha.1 — 2026-12-29
+
+- Add experimental add-form to import a writable UserForm from a second compatible standalone VBA container.
+- Require exactly matching project code page, platform and binary reference records, supported designer identity and a collision-free canonical name.
+- Preserve the donor code, module record (invalidate its cache cookie), nested designer streams, storage classes and state bits; synchronize target dir, PROJECT and PROJECTwm.
+- Verify exact designer bytes, metadata and unrelated target streams before creating a new output. Neither input is modified.
+- Direct standalone FRM/FRX insertion, automatic reference merging and native host acceptance remain pending.
+
 ## 0.4.3-alpha.1 — 2026-12-29
 
 - Add experimental remove-form for existing writable UserForms with supported internal frame identity.

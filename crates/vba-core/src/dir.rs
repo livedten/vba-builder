@@ -7,6 +7,7 @@ pub struct Module {
     pub stream: String,
     pub offset: usize,
     pub(crate) offset_position: usize,
+    pub(crate) cookie_position: usize,
     pub(crate) record_start: usize,
     pub(crate) record_end: usize,
     pub(crate) names_end: usize,
@@ -20,6 +21,9 @@ pub struct Directory {
     pub references: usize,
     pub modules: Vec<Module>,
     pub(crate) count_position: usize,
+    pub(crate) references_start: usize,
+    pub(crate) references_end: usize,
+    pub(crate) system_kind: u32,
     pub(crate) modules_start: usize,
     pub(crate) modules_end: usize,
 }
@@ -103,7 +107,7 @@ fn utf16(data: &[u8]) -> Result<String> {
 
 pub fn parse(data: &[u8]) -> Result<Directory> {
     let mut r = Reader { data, pos: 0 };
-    r.fixed(1, 4)?;
+    let system_kind = u32::from_le_bytes(r.fixed(1, 4)?.try_into().unwrap());
     if r.peek()? == 0x004a {
         r.fixed(0x004a, 4)?;
     }
@@ -124,6 +128,7 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
         r.record(0x0c)?;
         r.record(0x3c)?;
     }
+    let references_start = r.pos;
     let mut references = 0usize;
     while r.peek()? != 0x0f {
         if references >= 4096 {
@@ -167,6 +172,7 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
         }
         references += 1;
     }
+    let references_end = r.pos;
     let count = r.fixed(0x0f, 2)?;
     let count_position = r.pos - 2;
     let count = usize::from(u16::from_le_bytes([count[0], count[1]]));
@@ -192,6 +198,7 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
         let offset = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
         r.fixed(0x1e, 4)?;
         r.fixed(0x2c, 2)?;
+        let cookie_position = r.pos - 2;
         let procedural = match r.peek()? {
             0x21 => {
                 r.fixed(0x21, 0)?;
@@ -230,6 +237,7 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
             stream,
             offset,
             offset_position,
+            cookie_position,
             record_start,
             record_end: r.pos,
             names_end,
@@ -248,6 +256,9 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
         references,
         modules,
         count_position,
+        references_start,
+        references_end,
+        system_kind,
         modules_start,
         modules_end,
     })

@@ -74,7 +74,7 @@ semantics of each control payload.
 
 **Native VBE import acceptance is pending.** Do not use generated pairs in a production project
 until verified in a disposable copy. The code-extraction path does not import the FRX design into
-a SWP; it retains the existing template design. Structural additions of new forms remain future work; see the subsequent existing-form replacement command. See the [native acceptance gate](https://github.com/livedten/vba-builder/issues/1).
+a SWP; it retains the existing template design. See the subsequent existing-form replacement and donor-based insertion commands. See the [native acceptance gate](https://github.com/livedten/vba-builder/issues/1).
 
 ## Replace an existing form (0.4.2-alpha.1)
 
@@ -112,4 +112,34 @@ The declared module's code and complete designer subtree are removed.
 Other entries and source text are verified. Obvious opaque references to
 the form cause refusal; calls in VBA source are not automatically rewritten.
 Re-export the new project and compile in a disposable copy using the actual
-VBA host. New form insertion and renaming are not supported yet.
+VBA host. Standalone FRM/FRX insertion and renaming are not supported yet.
+
+
+## Add a form from a compatible donor (0.4.4-alpha.1)
+
+```powershell
+vba-builder.exe add-form Target.swp Donor.swp Dialog WithDialog.swp
+```
+
+The command imports an existing writable UserForm from a standalone VBA
+container, with its exact name, designer storage, nested resources, code and
+module record. The original source and destination templates remain unchanged.
+Both projects must have matching code pages, platform records and **byte-identical**
+reference records; the importer never invents or merges library references.
+The donor form requires canonical ASCII identity records, the same display
+and stream name, and a supported internal VBFrame and root designer class.
+The output is verified against the donor's full designer snapshot and the
+target's remaining sources and streams. Timestamps and CFB sector layout
+are not copied. The donor's other modules and workspace are not imported.
+
+To apply a matching native-style FRM/FRX pair to the newly imported form:
+
+```powershell
+vba-builder.exe replace-vbe-form WithDialog.swp Dialog Dialog.vbe/Dialog.frm Dialog.vbe/Dialog.frx Final.swp
+```
+
+That second step has the same topology and code-page restrictions as
+existing-form replacement. Direct insertion from only a standalone FRM/FRX
+pair, automatic reference merging, and form renaming remain future work.
+Runtime dependencies, event compatibility and compilation are not validated;
+test a disposable copy using the actual host.

@@ -123,7 +123,7 @@ pub(crate) fn verify_internal_identity(text: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_identity(code: &str, name: &str) -> Result<()> {
+pub(crate) fn check_identity(code: &str, name: &str) -> Result<()> {
     let identity = format!("Attribute VB_Name = \"{name}\"");
     if code.lines().next() != Some(identity.as_str())
         || code

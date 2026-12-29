@@ -2,7 +2,7 @@
 
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Status: 0.4.3-alpha.1 — experimental template-based serialization and existing UserForm pair replacement and deletion, not a VBA compiler.**
+**Status: 0.4.4-alpha.1 — experimental template-based serialization and UserForm import, pair replacement and deletion, not a VBA compiler.**
 
 ## Current scope
 
@@ -18,11 +18,12 @@ An open-source Rust toolkit for inspecting, extracting and eventually rebuilding
 - Export, add and replace ordinary classes using UTF-8 or the original project code page.
 - Export and verify raw UserForm designer snapshots, including nested storages, stream payloads and hashes.
 - Experimental VBE-style FRM/FRX pair export, code extraction, and same-topology existing-form replacement; native acceptance pending.
+- Import an existing writable UserForm and all designer resources from a compatible donor using `add-form`.
 - Remove an existing writable UserForm and its verified designer subtree with `remove-form`.
 - Encode MS-OVBA data, invalidate version-dependent caches and verify output by reading it back.
 - Preserve all other streams, including designer data, byte-for-byte; refuse protected projects and unrecognized signature streams.
 
-The legacy flat extract command exports class, document and form code only. Manifest exports use conventional class envelopes where supported; forms and documents remain **code-only**, without importable designer definitions or FRX resources. ZIP-based Office documents, editable designer resources, creation and renaming of designer modules, template-free SWP generation, COM validation and GUI are not available in this alpha. A serialized SWP is not a host-validated macro. Synthetic fixtures are not usable host macros.
+The legacy flat extract command exports class, document and form code only. Manifest exports use conventional class envelopes where supported; forms and documents remain **code-only**, without importable designer definitions or FRX resources. ZIP-based Office documents, editable designer resources, creation from a standalone FRM/FRX pair and renaming of designer modules, template-free SWP generation, COM validation and GUI are not available in this alpha. A serialized SWP is not a host-validated macro. Synthetic fixtures are not usable host macros.
 
 ## Build
 
@@ -60,6 +61,8 @@ vba-builder rename-module added.swp Utilities Helpers renamed.swp
 vba-builder remove-module renamed.swp Helpers removed.swp
 # Remove an existing UserForm and its resources:
 vba-builder remove-form example.swp Dialog no-dialog.swp
+# Import a compatible existing form (same name and references):
+vba-builder add-form no-dialog.swp example.swp Dialog with-dialog.swp
 ```
 
 On Windows use `target/release/vba-builder.exe` after compilation. The export path and rebuilt output must not exist. Keep the template and all exported source files. The build command does not infer module identity changes from filenames; use the dedicated structural commands and re-extract after changing the module set. Source files carry numeric prefixes for collision-safe filenames; their internal VBA names are unchanged. The builder converts UTF-8 back into the original project code page without lossy replacement. UTF-8 text may require conversion before manual import into legacy VBE. Validation checks readability, not VBA syntax, runtime behavior, digital signatures, or host compatibility.
