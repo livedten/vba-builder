@@ -1,0 +1,14 @@
+Option Explicit
+
+Private Sub UserForm_Initialize()
+    txtInput.Value = "Test"
+    lblResult.Caption = "Ready"
+End Sub
+
+Private Sub cmdCheck_Click()
+    lblResult.Caption = "Length: " & Len(txtInput.Value)
+End Sub
+
+Private Sub cmdClose_Click()
+    Unload Me
+End Sub
