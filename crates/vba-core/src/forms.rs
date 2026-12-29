@@ -34,17 +34,17 @@ pub struct Designer {
     pub entries: Vec<Entry>,
 }
 
-struct Snapshot {
-    designer: Designer,
-    code: String,
-    blobs: Vec<(String, Vec<u8>)>,
+pub(crate) struct Snapshot {
+    pub(crate) designer: Designer,
+    pub(crate) code: String,
+    pub(crate) blobs: Vec<(String, Vec<u8>)>,
 }
 
 fn hash(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
-fn snapshot(template: &Path, name: &str) -> Result<Snapshot> {
+pub(crate) fn snapshot(template: &Path, name: &str) -> Result<Snapshot> {
     let bytes = rebuild::load(template, MAX_FILE)?;
     let mut c = cfb::CompoundFile::open(Cursor::new(bytes))?;
     let p = inspect_container(&mut c)?;

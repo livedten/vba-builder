@@ -2,7 +2,7 @@
 
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Status: 0.4.0-alpha.1 — experimental template-based serialization, class files, project manifests and UserForm designer snapshots, not a VBA compiler.**
+**Status: 0.4.1-alpha.1 — experimental template-based serialization and native-style UserForm pair export, not a VBA compiler.**
 
 ## Current scope
 
@@ -16,7 +16,8 @@ An open-source Rust toolkit for inspecting, extracting and eventually rebuilding
 - Add, rename or remove writable standard modules and ordinary classes in an existing template; update dir, PROJECT and PROJECTwm together.
 - Export a manifest-driven source tree, including conventional .cls files for ordinary classes.
 - Export, add and replace ordinary classes using UTF-8 or the original project code page.
-- Export and verify raw UserForm designer snapshots, including nested storages, stream payloads and hashes; not native FRM/FRX.
+- Export and verify raw UserForm designer snapshots, including nested storages, stream payloads and hashes.
+- Experimental VBE-style FRM/FRX pair export and code extraction, with native import acceptance pending.
 - Encode MS-OVBA data, invalidate version-dependent caches and verify output by reading it back.
 - Preserve all other streams, including designer data, byte-for-byte; refuse protected projects and unrecognized signature streams.
 

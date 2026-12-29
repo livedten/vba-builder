@@ -6,6 +6,7 @@ pub mod forms;
 pub mod manifest;
 pub mod rebuild;
 pub mod structure;
+pub mod vbeform;
 
 use std::{
     fmt,

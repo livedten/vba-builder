@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1-alpha.1 — 2026-12-29
+
+- Add experimental export-vbe-form for conventional Microsoft Forms FRM/FRX pairs using the observed wrapper convention.
+- Preserve nested designer resources and verify copied entry metadata, stream bytes and wrapper geometry.
+- Add verify-vbe-form and extract-vbe-form-code with explicit code page and safe adjacent resource references.
+- Reject unsupported property sets, malformed resource wrappers and identity mismatches.
+- Native VBE acceptance, designer import and new form creation remain pending.
+
 ## 0.4.0-alpha.1 — 2026-12-29
 
 - Add export-form and verify-form for raw designer snapshots.

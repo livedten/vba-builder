@@ -47,3 +47,32 @@ and [MS-OFORMS parent controls](https://learn.microsoft.com/en-us/openspecs/offi
 Next: study actual native VBE-exported FRM/FRX pairs, verify their binary layout,
 define supported control types, then implement conversion and test native import
 and export. Do not label raw CFB stream snapshots as FRX files.
+
+## Experimental VBE-style FRM/FRX pair (0.4.1-alpha.1)
+
+```powershell
+vba-builder.exe export-vbe-form Original.swp Dialog Dialog.vbe
+vba-builder.exe verify-vbe-form Dialog.vbe/Dialog.frm Dialog.vbe/Dialog.frx 1251
+vba-builder.exe extract-vbe-form-code Dialog.vbe/Dialog.frm Dialog.vbe/Dialog.frx 1251 Dialog.code.txt
+vba-builder.exe replace Original.swp Dialog Dialog.code.txt Updated.swp
+```
+
+The pair is written in the project's original code page. Verification and code extraction
+require an explicit code page; do not assume 1251 for every project. Extracted code is UTF-8.
+Existing output paths are refused.
+
+This supports conventional Microsoft Forms UserForms with known VBFrame properties and portable
+identifiers (including Cyrillic), an adjacent FRX file referenced at offset zero, and the
+empirically observed 24-byte external wrapper. The payload is a CFB v3 container; its root is
+assigned the Microsoft Forms UserForm class. VBFrame properties are rendered as an external
+FRM header (the internal TypeInfoVer property is omitted), and all other designer streams are
+copied without alteration. Nested storages, empty entries, CLSIDs and state bits are verified;
+original CFB allocation and timestamps are not reproduced. The wrapper length and geometry
+convention are empirical, not a normative Microsoft specification; unexpected variants are refused.
+No form controls are interpreted or executed. The verifier checks container structure, not the
+semantics of each control payload.
+
+**Native VBE import acceptance is pending.** Do not use generated pairs in a production project
+until verified in a disposable copy. The code-extraction path does not import the FRX design into
+a SWP; it retains the existing template design. Structural additions of new forms and replacing
+designer resources remain future work. See the [native acceptance gate](https://github.com/livedten/vba-builder/issues/1).

@@ -1,0 +1,415 @@
+//! Experimental VBE FRM/FRX convention for Microsoft Forms.
+//! The external wrapper is empirical; native acceptance must be tested.
+use crate::{Error, MAX_FILE, MAX_STREAM, Result, classfile, decode, forms, read_stream, rebuild};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{Cursor, Write},
+    path::{Path, PathBuf},
+};
+
+const CLSID: &str = "c62a69f0-16dc-11ce-9e98-00aa00574a4f";
+const ZERO_CLSID: &str = "00000000-0000-0000-0000-000000000000";
+const FRAME: &str = "\u{3}VBFrame";
+const WRAPPER: usize = 24;
+const PREFIX: [u8; 4] = [0x4c, 0x42, 0x08, 0x00];
+const SIGNATURE: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+const GEOMETRY: [(&str, i32); 4] = [
+    ("ClientLeft", -120),
+    ("ClientTop", -465),
+    ("ClientWidth", 240),
+    ("ClientHeight", 585),
+];
+
+type Container = cfb::CompoundFile<Cursor<Vec<u8>>>;
+
+struct Frame {
+    name: String,
+    properties: BTreeMap<String, String>,
+    code: String,
+}
+
+fn identifier(name: &str) -> bool {
+    !name.is_empty()
+        && name.encode_utf16().count() <= 31
+        && name.chars().next().is_some_and(char::is_alphabetic)
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        && ![
+            "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+            "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        ]
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(name))
+}
+
+fn parse_frame(text: &str) -> Result<Frame> {
+    if text.contains('\0') {
+        return Err(Error::format("NUL in form text"));
+    }
+    let text = rebuild::normalize(text.strip_prefix('\u{feff}').unwrap_or(text));
+    let mut lines = text.split_inclusive("\r\n");
+    if lines.next().map(str::trim) != Some("VERSION 5.00") {
+        return Err(Error::format("unsupported FRM version"));
+    }
+    let begin = lines
+        .next()
+        .ok_or_else(|| Error::format("missing designer header"))?;
+    let fields = begin.split_whitespace().collect::<Vec<_>>();
+    if fields.len() != 3
+        || !fields[0].eq_ignore_ascii_case("Begin")
+        || !fields[1].eq_ignore_ascii_case(&format!("{{{CLSID}}}"))
+        || !identifier(fields[2])
+    {
+        return Err(Error::format("unsupported designer class or form name"));
+    }
+    let mut properties = BTreeMap::new();
+    let mut ended = false;
+    for line in lines.by_ref() {
+        let line = line.trim();
+        if line.eq_ignore_ascii_case("End") {
+            ended = true;
+            break;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .ok_or_else(|| Error::format("unsupported designer property line"))?;
+        let key = key.trim();
+        if ![
+            "Caption",
+            "ClientHeight",
+            "ClientLeft",
+            "ClientTop",
+            "ClientWidth",
+            "OleObjectBlob",
+            "ShowModal",
+            "StartUpPosition",
+            "TypeInfoVer",
+        ]
+        .contains(&key)
+            || properties
+                .insert(key.to_owned(), value.trim().to_owned())
+                .is_some()
+        {
+            return Err(Error::format("unknown or duplicate designer property"));
+        }
+    }
+    if !ended {
+        return Err(Error::format("missing designer End"));
+    }
+    Ok(Frame {
+        name: fields[2].to_owned(),
+        properties,
+        code: lines.collect(),
+    })
+}
+
+fn check_identity(code: &str, name: &str) -> Result<()> {
+    let identity = format!("Attribute VB_Name = \"{name}\"");
+    if code.lines().next() != Some(identity.as_str())
+        || code
+            .lines()
+            .filter(|line| {
+                line.trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("attribute vb_name =")
+            })
+            .count()
+            != 1
+        || code.contains('\0')
+    {
+        return Err(Error::format(
+            "form code must begin with a single matching VB_Name",
+        ));
+    }
+    Ok(())
+}
+
+fn geometry(frame: &Frame) -> Result<[i32; 4]> {
+    let mut result = [0; 4];
+    for (i, (key, adjustment)) in GEOMETRY.iter().enumerate() {
+        let v = frame
+            .properties
+            .get(*key)
+            .ok_or_else(|| Error::format("missing form geometry"))?;
+        let n: f64 = v
+            .parse()
+            .map_err(|_| Error::format("invalid form geometry"))?;
+        let rounded = n.round();
+        // Native exports can have small fractional twip noise.
+        if !n.is_finite()
+            || (n - rounded).abs() > 0.01
+            || rounded < f64::from(i32::MIN)
+            || rounded > f64::from(i32::MAX)
+            || (i >= 2 && rounded <= 0.0)
+        {
+            return Err(Error::format("unsupported form geometry"));
+        }
+        result[i] = (rounded as i32)
+            .checked_add(*adjustment)
+            .ok_or_else(|| Error::format("form geometry overflow"))?;
+    }
+    Ok(result)
+}
+
+fn parse_frx(bytes: &[u8], geometry: [i32; 4]) -> Result<Container> {
+    if bytes.len() < WRAPPER + 512
+        || bytes[..4] != PREFIX
+        || bytes[WRAPPER..WRAPPER + 8] != SIGNATURE
+        || u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize != bytes.len() - WRAPPER
+    {
+        return Err(Error::format("unsupported or truncated FRX wrapper"));
+    }
+    for (i, n) in geometry.iter().enumerate() {
+        if i32::from_le_bytes(bytes[8 + i * 4..12 + i * 4].try_into().unwrap()) != *n {
+            return Err(Error::format("FRX wrapper geometry differs from FRM"));
+        }
+    }
+    let mut c = cfb::CompoundFile::open(Cursor::new(bytes[WRAPPER..].to_vec()))?;
+    if c.entry("/")?.clsid().to_string() != CLSID
+        || !c.is_stream("/f")
+        || !c.is_stream("/o")
+        || !c.is_stream("/\u{1}CompObj")
+        || c.exists(format!("/{FRAME}"))
+    {
+        return Err(Error::format("unsupported FRX root designer storage"));
+    }
+    let paths = c
+        .walk()
+        .take(8193)
+        .map(|e| (e.path().to_path_buf(), e.is_stream()))
+        .collect::<Vec<_>>();
+    if paths.len() > 8192 {
+        return Err(Error::format("FRX entry limit exceeded"));
+    }
+    let mut total = 0u64;
+    for (p, stream) in paths {
+        if p.iter().count() > 65 {
+            return Err(Error::format("FRX nesting limit exceeded"));
+        }
+        if stream {
+            total += read_stream(&mut c, &p)?.len() as u64;
+            if total > MAX_FILE {
+                return Err(Error::format("FRX payload limit exceeded"));
+            }
+        }
+    }
+    Ok(c)
+}
+
+fn pair(frame_text: &str, frx: &[u8], file: &str) -> Result<(Frame, Container)> {
+    let frame = parse_frame(frame_text)?;
+    if frame.properties.get("OleObjectBlob") != Some(&format!("\"{file}\":0000"))
+        || frame.properties.contains_key("TypeInfoVer")
+    {
+        return Err(Error::format(
+            "expected exact same-directory FRX reference at offset zero",
+        ));
+    }
+    check_identity(&frame.code, &frame.name)?;
+    let c = parse_frx(frx, geometry(&frame)?)?;
+    Ok((frame, c))
+}
+
+fn logical_path(parts: &[String]) -> PathBuf {
+    let mut p = PathBuf::from("/");
+    for part in parts {
+        p.push(part);
+    }
+    p
+}
+
+fn wrap(s: &forms::Snapshot, frame: &Frame) -> Result<Vec<u8>> {
+    let mut c = cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new()))?;
+    let blobs: BTreeMap<_, _> = s
+        .blobs
+        .iter()
+        .map(|(f, b)| (f.as_str(), b.as_slice()))
+        .collect();
+    let mut expected = BTreeSet::new();
+    for e in &s.designer.entries {
+        if e.path == [FRAME] {
+            continue;
+        }
+        let p = logical_path(&e.path);
+        if !expected.insert(p.clone()) {
+            return Err(Error::format("duplicate FRX entry"));
+        }
+        if e.path.is_empty() {
+            if e.clsid != CLSID && e.clsid != ZERO_CLSID {
+                return Err(Error::format("unsupported designer root CLSID"));
+            }
+            c.set_storage_clsid(
+                &p,
+                CLSID.parse().map_err(|_| Error::format("invalid CLSID"))?,
+            )?;
+        } else if e.kind == "storage" {
+            c.create_storage(&p)?;
+            c.set_storage_clsid(
+                &p,
+                e.clsid
+                    .parse()
+                    .map_err(|_| Error::format("invalid storage CLSID"))?,
+            )?;
+        } else if e.kind == "stream" {
+            if e.clsid != ZERO_CLSID {
+                return Err(Error::format("unsupported stream CLSID"));
+            }
+            let b = e
+                .file
+                .as_deref()
+                .and_then(|f| blobs.get(f))
+                .ok_or_else(|| Error::format("missing designer blob"))?;
+            c.create_stream(&p)?.write_all(b)?;
+        } else {
+            return Err(Error::format("unsupported designer entry kind"));
+        }
+        c.set_state_bits(&p, e.state_bits)?;
+    }
+    c.flush()?;
+    let raw = c.into_inner().into_inner();
+    if raw.len() as u64 > MAX_FILE - WRAPPER as u64 {
+        return Err(Error::format("FRX output too large"));
+    }
+    let geo = geometry(frame)?;
+    let mut result = Vec::with_capacity(WRAPPER + raw.len());
+    result.extend(PREFIX);
+    result.extend((raw.len() as u32).to_le_bytes());
+    for x in geo {
+        result.extend(x.to_le_bytes());
+    }
+    result.extend(raw);
+    let mut rebuilt = parse_frx(&result, geo)?;
+    let actual = rebuilt
+        .walk()
+        .map(|e| e.path().to_path_buf())
+        .collect::<BTreeSet<_>>();
+    if actual != expected {
+        return Err(Error::format("FRX entry set changed during serialization"));
+    }
+    for e in &s.designer.entries {
+        if e.path == [FRAME] {
+            continue;
+        }
+        let p = logical_path(&e.path);
+        let got = rebuilt.entry(&p)?;
+        let clsid = if e.path.is_empty() {
+            CLSID
+        } else {
+            e.clsid.as_str()
+        };
+        if got.clsid().to_string() != clsid
+            || got.state_bits() != e.state_bits
+            || got.is_stream() != (e.kind == "stream")
+        {
+            return Err(Error::format("FRX entry metadata changed"));
+        }
+        if got.is_stream() {
+            let b = e
+                .file
+                .as_deref()
+                .and_then(|f| blobs.get(f))
+                .ok_or_else(|| Error::format("missing designer stream"))?;
+            if read_stream(&mut rebuilt, &p)? != *b {
+                return Err(Error::format("FRX stream payload changed"));
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Produce an experimental native-style pair, in the template's original code page.
+pub fn export(template: &Path, name: &str, out: &Path) -> Result<()> {
+    let s = forms::snapshot(template, name)?;
+    let entry = s
+        .designer
+        .entries
+        .iter()
+        .find(|e| e.path == [FRAME])
+        .ok_or_else(|| Error::format("missing exact VBFrame stream"))?;
+    let data = s
+        .blobs
+        .iter()
+        .find(|(f, _)| Some(f) == entry.file.as_ref())
+        .ok_or_else(|| Error::format("missing VBFrame bytes"))?;
+    let frame = parse_frame(&decode(&data.1, s.designer.code_page)?)?;
+    if !frame.name.eq_ignore_ascii_case(&s.designer.module)
+        || !frame.code.trim().is_empty()
+        || frame.properties.contains_key("OleObjectBlob")
+    {
+        return Err(Error::format("VBFrame identity or contents differ"));
+    }
+    check_identity(&s.code, &frame.name)?;
+    let filename = format!("{}.frx", frame.name);
+    let mut text = format!(
+        "VERSION 5.00\r\nBegin {{{}}} {}\r\n",
+        CLSID.to_ascii_uppercase(),
+        frame.name
+    );
+    for key in [
+        "Caption",
+        "ClientHeight",
+        "ClientLeft",
+        "ClientTop",
+        "ClientWidth",
+        "OleObjectBlob",
+        "ShowModal",
+        "StartUpPosition",
+    ] {
+        if key == "OleObjectBlob" {
+            text.push_str(&format!("   {key:<16} =   \"{filename}\":0000\r\n"));
+        } else if let Some(value) = frame.properties.get(key) {
+            text.push_str(&format!("   {key:<16} =   {value}\r\n"));
+        }
+    }
+    text.push_str("End\r\n");
+    text.push_str(&rebuild::normalize(&s.code));
+    let bytes = classfile::encoded(&text, s.designer.code_page)?;
+    let frx = wrap(&s, &frame)?;
+    pair(&decode(&bytes, s.designer.code_page)?, &frx, &filename)?;
+    fs::create_dir(out)?;
+    rebuild::write_output(&out.join(filename), &frx)?;
+    rebuild::write_output(&out.join(format!("{}.frm", frame.name)), &bytes)?;
+    Ok(())
+}
+
+/// Verify and extract UTF-8 VBA code from an explicitly supplied native VBE pair.
+pub fn read(frm: &Path, frx: &Path, code_page: u16) -> Result<String> {
+    let filename = frx
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| Error::format("FRX filename must be Unicode"))?;
+    let stem = frx
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| Error::format("invalid FRX filename"))?;
+    if !identifier(stem)
+        || !filename.ends_with(".frx")
+        || frm.parent() != frx.parent()
+        || frm.file_stem() != frx.file_stem()
+        || frm.extension().and_then(|n| n.to_str()) != Some("frm")
+    {
+        return Err(Error::format("expected matching adjacent .frm and .frx files"));
+    }
+    let text = decode(&rebuild::load(frm, MAX_STREAM)?, code_page)?;
+    let bytes = rebuild::load(frx, MAX_FILE)?;
+    let (frame, _) = pair(&text, &bytes, filename)?;
+    Ok(frame.code)
+}
+
+pub fn extract_code(frm: &Path, frx: &Path, code_page: u16, output: &Path) -> Result<()> {
+    let code = read(frm, frx, code_page)?;
+    rebuild::write_output(output, code.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn portable_native_identifiers() {
+        assert!(identifier("Dialog1"));
+        assert!(identifier("Форма"));
+        for bad in ["../Dialog", "NUL", "a:b", "a b", "1abc", ""] {
+            assert!(!identifier(bad));
+        }
+    }
+}

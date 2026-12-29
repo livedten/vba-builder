@@ -665,3 +665,93 @@ fn designer_snapshot_requires_named_form_and_documented_streams() {
     assert!(vba_core::forms::export(&input, "Dialog", &out).is_err());
     assert!(!out.exists());
 }
+
+
+#[test]
+fn native_style_form_pair_roundtrip_and_guards() {
+    use vba_core::vbeform;
+    let temp = Temp::new();
+    let input = temp.0.join("original.swp");
+    fixture(&input, 0, false);
+    {
+        let mut c = cfb::open_rw(&input).unwrap();
+        c.create_stream("/apc/Dialog/\u{3}VBFrame")
+            .unwrap()
+            .write_all(b"VERSION 5.00\r\nBegin {C62A69F0-16DC-11CE-9E98-00AA00574A4F} Dialog \r\n   Caption = \"Demo\"\r\n   ClientHeight = 1200\r\n   ClientLeft = 120\r\n   ClientTop = 465\r\n   ClientWidth = 2400.001\r\n   TypeInfoVer = 1\r\nEnd\r\n")
+            .unwrap();
+        c.create_stream("/apc/Dialog/\u{1}CompObj")
+            .unwrap()
+            .write_all(b"synthetic object header")
+            .unwrap();
+        c.create_stream("/apc/Dialog/o")
+            .unwrap()
+            .write_all(&[0x01, 0x02, 0xff])
+            .unwrap();
+        c.create_storage("/apc/Dialog/i01").unwrap();
+        c.set_state_bits("/apc/Dialog/i01", 123).unwrap();
+        c.create_stream("/apc/Dialog/i01/o")
+            .unwrap()
+            .write_all(&[0xff, 0x00])
+            .unwrap();
+        c.create_storage("/apc/Dialog/empty").unwrap();
+        c.flush().unwrap();
+    }
+    let before = fs::read(&input).unwrap();
+    let folder = temp.0.join("pair");
+    vbeform::export(&input, "Dialog", &folder).unwrap();
+    assert!(vbeform::export(&input, "Dialog", &folder).is_err());
+    let frm = folder.join("Dialog.frm");
+    let frx = folder.join("Dialog.frx");
+    let code = vbeform::read(&frm, &frx, 1251).unwrap();
+    assert_eq!(code, inspect(&input).unwrap().sources[2].text);
+    let code_file = temp.0.join("form-code.txt");
+    vbeform::extract_code(&frm, &frx, 1251, &code_file).unwrap();
+    assert!(vbeform::extract_code(&frm, &frx, 1251, &code_file).is_err());
+    assert_eq!(fs::read_to_string(code_file).unwrap(), code);
+    let original_frm = fs::read_to_string(&frm).unwrap();
+    assert!(!original_frm.contains("TypeInfoVer"));
+    assert!(original_frm.contains("\"Dialog.frx\":0000"));
+    let original_frx = fs::read(&frx).unwrap();
+    assert_eq!(&original_frx[..4], b"LB\x08\x00");
+    assert_eq!(
+        i32::from_le_bytes(original_frx[16..20].try_into().unwrap()),
+        2640
+    );
+    {
+        use std::io::{Cursor, Read};
+        let mut c = cfb::CompoundFile::open(Cursor::new(&original_frx[24..])).unwrap();
+        assert_eq!(
+            c.entry("/").unwrap().clsid().to_string(),
+            "c62a69f0-16dc-11ce-9e98-00aa00574a4f"
+        );
+        assert_eq!(c.entry("/i01").unwrap().state_bits(), 123);
+        assert!(c.is_storage("/empty"));
+        assert!(!c.exists("/\u{3}VBFrame"));
+        let mut b = vec![];
+        c.open_stream("/i01/o")
+            .unwrap()
+            .read_to_end(&mut b)
+            .unwrap();
+        assert_eq!(b, [0xff, 0x00]);
+    }
+    for i in [0, 4, 8, 24] {
+        let mut corrupted = original_frx.clone();
+        corrupted[i] ^= 1;
+        fs::write(&frx, corrupted).unwrap();
+        assert!(vbeform::read(&frm, &frx, 1251).is_err());
+    }
+    fs::write(&frx, &original_frx[..original_frx.len() - 1]).unwrap();
+    assert!(vbeform::read(&frm, &frx, 1251).is_err());
+    fs::write(&frx, &original_frx).unwrap();
+    for s in [
+        original_frm.replace("Dialog.frx", "Other.frx"),
+        original_frm.replace("Dialog.frx", "../Dialog.frx"),
+        original_frm.replace("VB_Name = \"Dialog\"", "VB_Name = \"Other\""),
+        original_frm.replace("ClientWidth", "Unrecognized"),
+    ] {
+        fs::write(&frm, s).unwrap();
+        assert!(vbeform::read(&frm, &frx, 1251).is_err());
+    }
+    fs::write(&frm, original_frm).unwrap();
+    assert_eq!(fs::read(input).unwrap(), before);
+}

@@ -7,3 +7,5 @@ Report vulnerabilities privately through GitHub's private vulnerability reportin
 Manifest builds require the exact template SHA-256 and expected component mapping. Symlinked source entries and unexpected files in component directories are rejected. A manifest is not a digital signature or provenance certificate.
 
 Designer snapshots use generated numeric filenames, not untrusted CFB entry names. Verification treats payloads as opaque data and does not execute controls or macros.
+
+Experimental FRM/FRX validation supports only conventional Microsoft Forms pairs and does not interpret opaque control payloads. Treat untrusted exported VBA and ActiveX controls as potentially unsafe; do not run them based solely on structural checks.
