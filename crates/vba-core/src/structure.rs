@@ -1,4 +1,4 @@
-//! Experimental edits of ordinary standard and class modules in standalone CFB VBA projects.
+//! Experimental edits of standard modules, ordinary classes and existing UserForms in standalone CFB VBA projects.
 use crate::{
     Error, Kind, MAX_FILE, MAX_PROJECT, MAX_STREAM, Project, Result, compression, decode, dir,
     encoding, inspect_container, read_stream, rebuild,
@@ -27,6 +27,7 @@ enum Edit<'a> {
     },
     Remove {
         name: &'a str,
+        form: bool,
     },
     Rename {
         old: &'a str,
@@ -219,10 +220,11 @@ fn patch_declarations(
     new: Option<&str>,
     kind: Kind,
 ) -> Result<String> {
-    let key = if kind == Kind::Standard {
-        "Module"
-    } else {
-        "Class"
+    let key = match kind {
+        Kind::Standard => "Module",
+        Kind::Class => "Class",
+        Kind::Form => "BaseClass",
+        _ => return Err(Error::format("unsupported structural declaration")),
     };
     let prefix = format!("{key}=");
     let lines: Vec<_> = text.split_inclusive('\n').collect();
@@ -325,13 +327,8 @@ fn renamed_text(old: &str, new: &str, text: &str) -> Result<String> {
     Ok(format!("{}{}", attribute_line(new), &text[first.len()..]))
 }
 
-// Host-specific data is opaque. Refuse obvious references to a changed identity, rather than rewriting host metadata.
-fn host_guard(c: &mut Container, parent: &Path, names: &[&str]) -> Result<()> {
-    let paths: Vec<_> = c
-        .walk()
-        .filter(|e| !e.path().starts_with(parent) && e.is_stream())
-        .map(|e| e.path().to_path_buf())
-        .collect();
+// Host-specific data is opaque. Refuse obvious references rather than rewriting it.
+fn guard_paths(c: &mut Container, paths: Vec<std::path::PathBuf>, names: &[&str]) -> Result<()> {
     for path in paths {
         let bytes = read_stream(c, &path)?;
         for name in names {
@@ -357,6 +354,75 @@ fn host_guard(c: &mut Container, parent: &Path, names: &[&str]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn host_guard(c: &mut Container, parent: &Path, names: &[&str]) -> Result<()> {
+    let paths = c
+        .walk()
+        .filter(|e| !e.path().starts_with(parent) && e.is_stream())
+        .map(|e| e.path().to_path_buf())
+        .collect();
+    guard_paths(c, paths, names)
+}
+
+// Identify the designer by MODULESTREAMNAME, never by a guessed display name.
+fn form_root(c: &mut Container, p: &Project, i: usize) -> Result<std::path::PathBuf> {
+    let parent = p
+        .storage
+        .parent()
+        .ok_or_else(|| Error::format("missing project root"))?;
+    let m = &p.directory.modules[i];
+    checked_name(&m.stream)?;
+    let candidate = parent.join(&m.stream);
+    let entry = c.entry(&candidate)?;
+    let root = entry.path().to_path_buf();
+    if !entry.is_storage()
+        || root.parent() != Some(parent)
+        || root == p.storage
+        || !c.is_stream(root.join("f"))
+    {
+        return Err(Error::format("invalid designer storage identity"));
+    }
+    crate::vbeform::verify_internal_class(&entry.clsid().to_string())?;
+    let frame = read_stream(c, &root.join("\u{3}VBFrame"))?;
+    crate::vbeform::verify_internal_identity(&decode(&frame, p.directory.codepage)?, &m.name)?;
+    // Unknown streams, including other designers, may refer to this form.
+    // Known project metadata is edited explicitly; source references are not rewritten.
+    let project_path = parent.join("PROJECT");
+    let wm_path = parent.join("PROJECTwm");
+    let mut known = BTreeSet::from([
+        project_path,
+        wm_path,
+        p.storage.join("dir"),
+        p.storage.join("_VBA_PROJECT"),
+    ]);
+    for module in &p.directory.modules {
+        known.insert(
+            c.entry(p.storage.join(&module.stream))?
+                .path()
+                .to_path_buf(),
+        );
+    }
+    let paths = c
+        .walk()
+        .filter(|e| e.is_stream() && !e.path().starts_with(&root) && !known.contains(e.path()))
+        .map(|e| e.path().to_path_buf())
+        .collect();
+    guard_paths(c, paths, &[&m.name, &m.stream])?;
+    Ok(root)
+}
+
+fn inventory<F: std::io::Read + std::io::Seek>(
+    c: &cfb::CompoundFile<F>,
+) -> BTreeMap<std::path::PathBuf, (bool, String, u32)> {
+    c.walk()
+        .map(|e| {
+            (
+                e.path().to_path_buf(),
+                (e.is_stream(), e.clsid().to_string(), e.state_bits()),
+            )
+        })
+        .collect()
 }
 
 fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
@@ -421,6 +487,7 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
     let mut old_name = None;
     let mut new_code = None;
     let edited_kind;
+    let mut removed_designer = None;
     match edit {
         Edit::Add {
             name,
@@ -447,9 +514,22 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
             new_name = Some(name);
             new_code = Some(text);
         }
-        Edit::Remove { name } => {
+        Edit::Remove { name, form } => {
             checked_name(name)?;
-            let i = find_editable(&p, name)?;
+            let i = if form {
+                p.sources
+                    .iter()
+                    .enumerate()
+                    .find(|(i, s)| {
+                        s.name.eq_ignore_ascii_case(name)
+                            && s.kind == Kind::Form
+                            && !p.directory.modules[*i].readonly
+                    })
+                    .map(|(i, _)| i)
+                    .ok_or_else(|| Error::format("writable UserForm not found"))?
+            } else {
+                find_editable(&p, name)?
+            };
             edited_kind = kinds[i];
             if names.len() <= 1 {
                 return Err(Error::format("refusing to remove final module"));
@@ -463,7 +543,11 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
                     ));
                 }
             }
-            host_guard(&mut c, parent, &[original])?;
+            if form {
+                removed_designer = Some(form_root(&mut c, &p, i)?);
+            } else {
+                host_guard(&mut c, parent, &[original])?;
+            }
             index = Some(i);
             old_name = Some(original.as_str());
             names.remove(i);
@@ -542,10 +626,17 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
     let before_paths = rebuild::stream_paths(&c);
     let mut modified = BTreeSet::from([dpath.clone(), project_path.clone(), wm_path.clone()]);
     let mut expected = before_paths.clone();
+    let mut expected_entries = inventory(&c);
+    if let Some(root) = &removed_designer {
+        expected.retain(|path| !path.starts_with(root));
+        expected_entries.retain(|path, _| !path.starts_with(root));
+        c.remove_storage_all(root)?;
+    }
     if let Some(i) = index {
         let path = p.storage.join(&d.modules[i].stream);
         c.remove_stream(&path)?;
         expected.remove(&path);
+        expected_entries.remove(&path);
         modified.insert(path);
     }
     if let (Some(name), Some(text)) = (new_name, new_code) {
@@ -553,6 +644,11 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
         let source = compression::compress(&encode(&text, cp)?)?;
         c.create_stream(&path)?.write_all(&source)?;
         expected.insert(path.clone());
+        let entry = c.entry(&path)?;
+        expected_entries.insert(
+            path.clone(),
+            (true, entry.clsid().to_string(), entry.state_bits()),
+        );
         modified.insert(path);
     }
     rebuild::rewrite_stream(&mut c, &dpath, &compression::compress(&metadata)?)?;
@@ -572,6 +668,7 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
             .zip(names.iter().zip(texts.iter().zip(&kinds)))
             .all(|(s, (n, (t, k)))| &s.name == n && &s.text == t && &s.kind == k)
         || rebuild::stream_paths(&verified) != expected
+        || inventory(&verified) != expected_entries
         || read_stream(&mut verified, &wm_path)? != wm_bytes
         || read_stream(&mut verified, &project_path)? != encode(&updated, cp)?
     {
@@ -606,7 +703,11 @@ pub fn add(template: &Path, name: &str, source: &Path, output: &Path) -> Result<
     )
 }
 pub fn remove(template: &Path, name: &str, output: &Path) -> Result<Report> {
-    run(template, output, Edit::Remove { name })
+    run(template, output, Edit::Remove { name, form: false })
+}
+/// Remove an existing writable UserForm and its verified designer subtree.
+pub fn remove_form(template: &Path, name: &str, output: &Path) -> Result<Report> {
+    run(template, output, Edit::Remove { name, form: true })
 }
 pub fn rename(template: &Path, old: &str, new: &str, output: &Path) -> Result<Report> {
     run(template, output, Edit::Rename { old, new })

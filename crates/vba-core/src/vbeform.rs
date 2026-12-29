@@ -103,6 +103,26 @@ fn parse_frame(text: &str) -> Result<Frame> {
     })
 }
 
+pub(crate) fn verify_internal_class(clsid: &str) -> Result<()> {
+    if clsid != CLSID && clsid != ZERO_CLSID {
+        return Err(Error::format("unsupported designer root class"));
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_internal_identity(text: &str, name: &str) -> Result<()> {
+    let frame = parse_frame(text)?;
+    if frame.name != name
+        || !frame.code.trim().is_empty()
+        || frame.properties.contains_key("OleObjectBlob")
+    {
+        return Err(Error::format(
+            "unsupported or mismatched internal designer frame",
+        ));
+    }
+    Ok(())
+}
+
 fn check_identity(code: &str, name: &str) -> Result<()> {
     let identity = format!("Attribute VB_Name = \"{name}\"");
     if code.lines().next() != Some(identity.as_str())

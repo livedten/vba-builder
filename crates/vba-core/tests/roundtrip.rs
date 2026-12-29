@@ -814,3 +814,132 @@ fn native_style_form_pair_roundtrip_and_guards() {
     assert!(!rejected.exists());
     assert_eq!(fs::read(input).unwrap(), before);
 }
+
+fn removable_form(input: &std::path::Path, state: u8, signed: bool) {
+    fixture(input, state, signed);
+    let mut c = cfb::open_rw(input).unwrap();
+    c.create_stream("/apc/Dialog/\u{3}VBFrame")
+        .unwrap()
+        .write_all(b"VERSION 5.00\r\nBegin {C62A69F0-16DC-11CE-9E98-00AA00574A4F} Dialog\r\n   TypeInfoVer = 1\r\nEnd\r\n")
+        .unwrap();
+    c.create_storage("/apc/Dialog/i01").unwrap();
+    c.create_stream("/apc/Dialog/i01/o")
+        .unwrap()
+        .write_all(b"nested payload")
+        .unwrap();
+    c.create_storage("/apc/unrelated").unwrap();
+    c.set_state_bits("/apc/unrelated", 71).unwrap();
+    c.create_stream("/apc/unrelated/data")
+        .unwrap()
+        .write_all(b"safe payload")
+        .unwrap();
+    {
+        let mut project = c.open_stream("/apc/PROJECT").unwrap();
+        use std::io::{Seek, SeekFrom};
+        project.seek(SeekFrom::End(0)).unwrap();
+        project.write_all(b"Dialog=1, 2, 3, 4, C\r\n").unwrap();
+    }
+    c.flush().unwrap();
+}
+
+#[test]
+fn remove_form_deletes_only_target_and_synchronizes_metadata() {
+    use std::io::Read;
+    use vba_core::structure;
+    let temp = Temp::new();
+    let input = temp.0.join("original.swp");
+    removable_form(&input, 0, false);
+    let original = fs::read(&input).unwrap();
+    let old_sources = inspect(&input).unwrap().sources;
+    let out = temp.0.join("removed.swp");
+    assert!(structure::remove(&input, "Dialog", &out).is_err());
+    let report = structure::remove_form(&input, "dialog", &out).unwrap();
+    assert_eq!(report.modules, 2);
+    let result = inspect(&out).unwrap();
+    assert_eq!(result.sources.len(), 2);
+    for (a, b) in result.sources.iter().zip(&old_sources) {
+        assert_eq!((&a.name, a.kind, &a.text), (&b.name, b.kind, &b.text));
+    }
+    let mut c = cfb::open(&out).unwrap();
+    assert!(!c.exists("/apc/Dialog"));
+    assert!(!c.exists("/apc/VBA/Dialog"));
+    assert!(!c.exists("/apc/VBA/__SRP_0"));
+    assert_eq!(c.entry("/apc/unrelated").unwrap().state_bits(), 71);
+    let mut data = Vec::new();
+    c.open_stream("/apc/unrelated/data")
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
+    assert_eq!(data, b"safe payload");
+    let mut project = String::new();
+    c.open_stream("/apc/PROJECT")
+        .unwrap()
+        .read_to_string(&mut project)
+        .unwrap();
+    assert!(!project.contains("Dialog"));
+    assert!(project.contains("Main=0, 0, 0, 0, C"));
+    let mut wm = Vec::new();
+    c.open_stream("/apc/PROJECTwm")
+        .unwrap()
+        .read_to_end(&mut wm)
+        .unwrap();
+    let mut expected = Vec::new();
+    for name in ["Main", "Options"] {
+        expected.extend(name.as_bytes());
+        expected.push(0);
+        expected.extend(unicode(name));
+        expected.extend([0, 0]);
+    }
+    expected.extend([0, 0]);
+    assert_eq!(wm, expected);
+    assert_eq!(fs::read(&input).unwrap(), original);
+    let saved = fs::read(&out).unwrap();
+    assert!(structure::remove_form(&input, "Dialog", &out).is_err());
+    assert_eq!(fs::read(&out).unwrap(), saved);
+}
+
+#[test]
+fn remove_form_rejects_protected_missing_or_ambiguous_designer() {
+    use vba_core::structure;
+    let temp = Temp::new();
+    let output = temp.0.join("not-created.swp");
+    for scenario in 0..7 {
+        let input = temp.0.join(format!("scenario-{scenario}.swp"));
+        removable_form(&input, if scenario == 0 { 1 } else { 0 }, scenario == 1);
+        {
+            let mut c = cfb::open_rw(&input).unwrap();
+            match scenario {
+                2 => c.remove_stream("/apc/Dialog/f").unwrap(),
+                3 => c.remove_stream("/apc/Dialog/\u{3}VBFrame").unwrap(),
+                4 => {
+                    let mut stream = c.open_stream("/apc/Dialog/\u{3}VBFrame").unwrap();
+                    stream.set_len(0).unwrap();
+                    stream.write_all(b"VERSION 5.00\r\nBegin {C62A69F0-16DC-11CE-9E98-00AA00574A4F} Other\r\nEnd\r\n").unwrap();
+                }
+                5 => c
+                    .create_stream("/apc/opaque")
+                    .unwrap()
+                    .write_all(&unicode("DIALOG"))
+                    .unwrap(),
+                6 => c
+                    .create_stream("/apc/VBA/opaque")
+                    .unwrap()
+                    .write_all(b"dialog")
+                    .unwrap(),
+                _ => {}
+            }
+            c.flush().unwrap();
+        }
+        let before = fs::read(&input).unwrap();
+        assert!(
+            structure::remove_form(&input, "Dialog", &output).is_err(),
+            "scenario {scenario}"
+        );
+        assert!(!output.exists());
+        assert_eq!(fs::read(&input).unwrap(), before);
+    }
+    let input = temp.0.join("ordinary.swp");
+    removable_form(&input, 0, false);
+    assert!(structure::remove_form(&input, "Main", &output).is_err());
+    assert!(!output.exists());
+}

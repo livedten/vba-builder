@@ -74,8 +74,7 @@ semantics of each control payload.
 
 **Native VBE import acceptance is pending.** Do not use generated pairs in a production project
 until verified in a disposable copy. The code-extraction path does not import the FRX design into
-a SWP; it retains the existing template design. Structural additions of new forms and replacing
-designer resources remain future work. See the [native acceptance gate](https://github.com/livedten/vba-builder/issues/1).
+a SWP; it retains the existing template design. Structural additions of new forms remain future work; see the subsequent existing-form replacement command. See the [native acceptance gate](https://github.com/livedten/vba-builder/issues/1).
 
 ## Replace an existing form (0.4.2-alpha.1)
 
@@ -98,3 +97,19 @@ It cannot infer whether a changed opaque resource is semantically valid or wheth
 a control change remains compatible with its VBA events. Even with identical
 topology, test the output in a disposable native host. Do not equate structural
 validation with correct layout, compilation or execution.
+
+
+## Remove an existing form (0.4.3-alpha.1)
+
+```powershell
+vba-builder.exe remove-form Original.swp Dialog WithoutDialog.swp
+```
+
+Experimental structural deletion, not an edit to the original file. The
+command requires a writable UserForm, a supported internal VBFrame with
+matching name, a primary designer stream, and matching project metadata.
+The declared module's code and complete designer subtree are removed.
+Other entries and source text are verified. Obvious opaque references to
+the form cause refusal; calls in VBA source are not automatically rewritten.
+Re-export the new project and compile in a disposable copy using the actual
+VBA host. New form insertion and renaming are not supported yet.

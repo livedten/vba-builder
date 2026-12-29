@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.3-alpha.1 — 2026-12-29
+
+- Add experimental remove-form for existing writable UserForms with supported internal frame identity.
+- Remove the declared code stream and complete designer subtree, synchronize dir, PROJECT, workspace and PROJECTwm.
+- Verify remaining sources, stream payloads and CFB entry metadata; refuse ambiguous/missing designer data, protected projects and obvious references in opaque streams.
+- Native host acceptance and structural form creation remain pending.
+
 ## 0.4.2-alpha.1 — 2026-12-29
 
 - Add replace-vbe-form to replace code and opaque designer resources in one existing form using a matching FRM/FRX pair.
