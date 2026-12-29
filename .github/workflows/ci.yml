@@ -26,3 +26,16 @@ jobs:
             target/release/vba-builder.exe
             LICENSE
             THIRD_PARTY_NOTICES.txt
+          if-no-files-found: error
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tools/package_ci.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vba-builder-${{ matrix.os }}-package
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+          if-no-files-found: error

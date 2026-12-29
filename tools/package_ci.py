@@ -1,0 +1,109 @@
+"""Package the locally built native CLI; standard-library only, Python 3.12."""
+import gzip
+import hashlib
+import io
+import os
+from pathlib import Path
+import re
+import subprocess
+import tarfile
+import tomllib
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DIST = ROOT / "dist"
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def command(*args: str) -> str:
+    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+
+
+def package() -> None:
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))[
+        "workspace"
+    ]["package"]["version"]
+    compiler = command("rustc", "-vV")
+    target = next(line[6:] for line in compiler.splitlines() if line.startswith("host: "))
+    if not re.fullmatch(r"[a-zA-Z0-9._-]+", target) or not re.fullmatch(
+        r"[0-9A-Za-z.+-]+", version
+    ):
+        raise ValueError("unexpected version or target")
+    windows = "windows" in target
+    name = "vba-builder.exe" if windows else "vba-builder"
+    executable = ROOT / "target" / "release" / name
+    # Smoke-check the actual executable, without loading or running any macro.
+    if command(str(executable), "--version") != f"vba-builder {version}":
+        raise RuntimeError("binary version differs from Cargo.toml")
+    binary = executable.read_bytes()
+    commit = os.environ.get("GITHUB_SHA") or command("git", "rev-parse", "HEAD")
+    files = {
+        name: (binary, 0o755),
+        "LICENSE": ((ROOT / "LICENSE").read_bytes(), 0o644),
+        "THIRD_PARTY_NOTICES.txt": (
+            (ROOT / "THIRD_PARTY_NOTICES.txt").read_bytes(),
+            0o644,
+        ),
+        "README.md": ((ROOT / "README.md").read_bytes(), 0o644),
+        "BUILD-INFO.txt": (
+            (
+                f"Version: {version}\nTarget: {target}\nCommit: {commit}\n"
+                f"Binary SHA-256: {sha(binary)}\n{compiler}\n"
+                "CI artifact; native VBA-host compatibility is not established by this build.\n"
+            ).encode("utf-8"),
+            0o644,
+        ),
+    }
+    DIST.mkdir(exist_ok=True)
+    suffix = "zip" if windows else "tar.gz"
+    archive = DIST / f"vba-builder-{version}-{target}.{suffix}"
+    if windows:
+        with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as out:
+            for path, (data, mode) in sorted(files.items()):
+                entry = zipfile.ZipInfo(path, (1980, 1, 1, 0, 0, 0))
+                entry.create_system = 3
+                entry.external_attr = (0o100000 | mode) << 16
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                out.writestr(entry, data)
+        with zipfile.ZipFile(archive) as check:
+            if check.testzip() is not None or set(check.namelist()) != set(files):
+                raise RuntimeError("ZIP verification failed")
+            for path, (data, _) in files.items():
+                if check.read(path) != data:
+                    raise RuntimeError(f"ZIP entry differs: {path}")
+    else:
+        with archive.open("xb") as raw, gzip.GzipFile(
+            filename="", fileobj=raw, mode="wb", mtime=0
+        ) as compressed, tarfile.open(fileobj=compressed, mode="w") as out:
+            for path, (data, mode) in sorted(files.items()):
+                entry = tarfile.TarInfo(path)
+                entry.size = len(data)
+                entry.mode = mode
+                entry.mtime = 0
+                out.addfile(entry, io.BytesIO(data))
+        with tarfile.open(archive, "r:gz") as check:
+            if set(check.getnames()) != set(files):
+                raise RuntimeError("tar verification failed")
+            for path, (data, mode) in files.items():
+                entry = check.getmember(path)
+                stream = check.extractfile(entry)
+                if not entry.isfile() or entry.mode != mode or stream is None:
+                    raise RuntimeError(f"tar entry metadata differs: {path}")
+                with stream:
+                    if stream.read() != data:
+                        raise RuntimeError(f"tar entry differs: {path}")
+    checksum = f"{sha(archive.read_bytes())}  {archive.name}\n"
+    manifest = DIST / "SHA256SUMS.txt"
+    with manifest.open("x", encoding="ascii", newline="\n") as out:
+        out.write(checksum)
+    if manifest.read_text(encoding="ascii") != checksum:
+        raise RuntimeError("checksum manifest differs")
+    print(checksum, end="")
+
+
+if __name__ == "__main__":
+    package()
