@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.1-alpha.1 — 2026-12-30
+
+- Expand the native Windows launcher to all 41 CLI verbs (44 variants including native-code-page class operations); validate command coverage against CLI help.
+- Add English/Russian language switching, initial OS language selection and command-line overrides. Retain entered paths during translation; CLI output remains in its original language.
+- Add native open/save-file and directory pickers. Cancel preserves fields, existing output selection is rejected, new folder selection only proposes an unused child path. Keep Unicode paths losslessly in the Windows UI.
+- Add resizable Win32 layout, per-monitor DPI-aware font and geometry updates. Extend Windows smoke test to both languages, all operation field configurations and asynchronous synthetic verify-build.
+- Native VBA-host acceptance, interactive dialog and multi-monitor testing are still pending. No stable release or RC is declared.
+
 ## 0.9.0-alpha.1 — 2026-12-30
 
 - Combine the 0.7–0.9 engineering previews: local diagnostic TOML with SHA-256 fingerprints of artifact, embedded VBA, source modules, ordered reference records, streams and storages; no source text or registered library paths.

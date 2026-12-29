@@ -20,7 +20,7 @@ jobs:
       - run: cargo build --workspace --release --locked
       - if: runner.os == 'Windows'
         run: |
-          $gui = Start-Process -FilePath target/release/vba-builder-gui.exe -ArgumentList '--smoke-ui' -PassThru -Wait
+          $gui = Start-Process -FilePath target/release/vba-builder-gui.exe -ArgumentList '--smoke-ui','--smoke-manifest','examples/create/project.toml' -PassThru -Wait
           if ($gui.ExitCode -ne 0) { throw "Native GUI control creation failed: $($gui.ExitCode)" }
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4

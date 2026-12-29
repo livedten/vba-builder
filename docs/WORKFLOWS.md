@@ -155,14 +155,25 @@ standalone .swp and raw .bin are supported; Office package repair is not yet sup
 
 Extract the Windows CI package and run `vba-builder-gui.exe`. Keep
 `vba-builder.exe` beside it. No Python installation is needed.
-Choose one of 20 operations, type the required local paths (without wrapping
-them in quotes), and select Run operation. New output locations must not exist.
+Choose one of 44 operations (all CLI verbs plus the three native-code-page
+class variants), enter local paths or use **Browse… / Обзор…** and select
+Run operation / Выполнить. A file dialog chooses an existing input or a new
+file path; choosing a new directory selects an existing parent and suggests
+an unused child path without creating it. Edit that proposed path as desired.
+Existing outputs remain forbidden by the CLI. Cancel leaves fields unchanged.
+The interface can switch between English and Russian without clearing fields;
+the initial language follows the Windows UI language (Russian/Belarusian →
+Russian, otherwise English). Use `--ru` or `--en` to override. CLI output and
+system dialogs may remain in their respective languages.
+
 The GUI starts only the adjacent CLI with a fixed command allowlist and literal
 arguments, never a shell or VBA host. The operation runs asynchronously and the
 window displays the exit status and log; closing is disabled while writing.
-This initial native preview uses a fixed-size Win32 layout and typed paths;
-file pickers, localization, DPI/accessibility and interactive testing remain
-pending. The optional Tk GUI still has file selectors and works cross-platform.
+The native window supports resizing and per-monitor DPI handling, with fonts
+and controls scaled. CI tests both languages, operation metadata, DPI geometry,
+and the asynchronous launcher running a synthetic verify-build. Manual file
+picker, multi-monitor, accessibility and full interactive workflows are still
+pending. The optional Tk GUI remains available cross-platform.
 
 ## Local fingerprints and repeatability
 
