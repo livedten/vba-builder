@@ -2,13 +2,13 @@
 
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Status: 0.6.2-alpha.1 — experimental SWP creation, Office package adapter, references and batch tools, not a VBA compiler.**
+**Status: 0.9.0-alpha.1 — experimental SWP creation, Office package adapter, references, local diagnostics, repeatability checks and native Windows GUI preview; not a VBA compiler.**
 
 ## Current scope
 
 - Read-only Win64 type-library registry audit, local native-host fixture generator and fingerprint-checked acceptance report templates. See [native test guide](docs/HOST_TEST.md).
 
-- Experimental template-free SWP generation, existing XLSM/DOCM/PPTM package inspection, extraction and module source replacement, explicit reference editing/copy, batch creation/validation and optional Tk GUI preview. See [workflows](docs/WORKFLOWS.md) and [host compatibility matrix](docs/COMPATIBILITY.md).
+- Experimental template-free SWP generation, existing XLSM/DOCM/PPTM package inspection, extraction and module source replacement, explicit reference editing/copy, batch creation/validation and native Windows x64 GUI plus optional Tk preview. See [workflows](docs/WORKFLOWS.md) and [host compatibility matrix](docs/COMPATIBILITY.md).
 
 - Create a raw VBA CFB from a TOML manifest and multiple BAS/CLS files, without an existing macro; optional explicitly declared registered type-library references. See [creation guide](docs/CREATE.md).
 
@@ -30,7 +30,7 @@ An open-source Rust toolkit for inspecting, extracting and eventually rebuilding
 - Encode MS-OVBA data, invalidate version-dependent caches and verify output by reading it back.
 - Preserve all other streams, including designer data, byte-for-byte; refuse protected projects and unrecognized signature streams.
 
-The legacy flat extract command exports class, document and form code only. Manifest exports use conventional class envelopes where supported; forms and documents remain **code-only**, without importable designer definitions or FRX resources. Editable designer resources, automatic host reference resolution, control-reference synthesis without a compatible donor, structural Office document edits, renaming designer modules, COM validation and a native Rust GUI are not available in this alpha. A serialized SWP is not a host-validated macro. Synthetic fixtures are not usable host macros.
+The legacy flat extract command exports class, document and form code only. Manifest exports use conventional class envelopes where supported; forms and documents remain **code-only**, without importable designer definitions or FRX resources. Editable designer resources, automatic host reference resolution, control-reference synthesis without a compatible donor, structural Office document edits, renaming designer modules, and COM validation are not available in this alpha. A serialized SWP is not a host-validated macro. Synthetic fixtures are not usable host macros.
 
 ## Build
 
@@ -74,7 +74,7 @@ vba-builder add-form no-dialog.swp example.swp Dialog with-dialog.swp
 vba-builder add-vbe-form no-dialog.swp Dialog.frm Dialog.frx 1251 from-pair.swp
 ```
 
-On Windows use `target/release/vba-builder.exe` after compilation. The export path and rebuilt output must not exist. Keep the template and all exported source files. The build command does not infer module identity changes from filenames; use the dedicated structural commands and re-extract after changing the module set. Source files carry numeric prefixes for collision-safe filenames; their internal VBA names are unchanged. The builder converts UTF-8 back into the original project code page without lossy replacement. UTF-8 text may require conversion before manual import into legacy VBE. Validation checks readability, not VBA syntax, runtime behavior, digital signatures, or host compatibility.
+On Windows use `target/release/vba-builder.exe` or the adjacent `vba-builder-gui.exe` native Win32 preview after compilation. The GUI has 20 common operations with typed local paths, runs the CLI without a shell, and requires no Python. See [workflows](docs/WORKFLOWS.md). The export path and rebuilt output must not exist. Keep the template and all exported source files. The build command does not infer module identity changes from filenames; use the dedicated structural commands and re-extract after changing the module set. Source files carry numeric prefixes for collision-safe filenames; their internal VBA names are unchanged. The builder converts UTF-8 back into the original project code page without lossy replacement. UTF-8 text may require conversion before manual import into legacy VBE. Validation checks readability, not VBA syntax, runtime behavior, digital signatures, or host compatibility.
 
 For limitations, cache handling, and a manual SOLIDWORKS test procedure, see [template rebuilding](docs/REBUILD.md).
 
@@ -85,3 +85,5 @@ See [UserForm designer snapshots](docs/FORMS.md), [roadmap](docs/ROADMAP.md), [f
 License: MIT.
 
 Windows x64: use `plan-reference-paths` and `apply-reference-paths` for explicitly reviewed exact registered reference path migration. See [workflows](docs/WORKFLOWS.md). This is not COM binding or native compilation.
+
+The `diagnose`, `compare-projects` and `verify-build` commands provide local structural fingerprints and logical repeatability checks. No report contains source text or registered library paths, but internal names and hashes are private. Archive repeatability is checked for identical payloads; independent executable bit reproducibility is not proven.

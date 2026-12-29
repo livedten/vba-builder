@@ -19,11 +19,16 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo build --workspace --release --locked
       - if: runner.os == 'Windows'
+        run: |
+          $gui = Start-Process -FilePath target/release/vba-builder-gui.exe -ArgumentList '--smoke-ui' -PassThru -Wait
+          if ($gui.ExitCode -ne 0) { throw "Native GUI control creation failed: $($gui.ExitCode)" }
+      - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: vba-builder-windows-x64
           path: |
             target/release/vba-builder.exe
+            target/release/vba-builder-gui.exe
             LICENSE
             THIRD_PARTY_NOTICES.txt
           if-no-files-found: error

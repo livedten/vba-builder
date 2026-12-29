@@ -3,6 +3,7 @@ pub mod batch;
 pub mod classfile;
 pub mod compression;
 pub mod create;
+pub mod diagnostics;
 pub mod dir;
 pub mod forms;
 pub mod hostkit;

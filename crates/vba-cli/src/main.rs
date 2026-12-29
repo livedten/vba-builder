@@ -3,7 +3,7 @@ use std::{env, path::Path, process::ExitCode};
 
 fn help() {
     println!(
-        "VBA Builder {}\n\nUSAGE:\n  vba-builder create-project <manifest.toml> <new.bin>\n  vba-builder create-swp <manifest.toml> <new.swp>\n  vba-builder office-inspect <file.xlsm|docm|pptm>\n  vba-builder office-extract <file> <new.bin>\n  vba-builder office-replace <file> <module> <source> <new-file>\n  vba-builder list-references <file>\n  vba-builder audit-references <file>\n  vba-builder plan-reference-paths <project.swp|bin> <new-plan.toml>\n  vba-builder apply-reference-paths <project.swp|bin> <plan.toml> <new-output>\n  vba-builder make-host-kit <new-directory>\n  vba-builder check-host-report <report.toml> <tested-artifact>\n  vba-builder add-reference <template> <reference.toml> <new-output>\n  vba-builder remove-reference <template> <name> <new-output>\n  vba-builder copy-references <template> <donor> <new-output>\n  vba-builder batch-validate <directory>\n  vba-builder batch-create-swp <projects-directory> <new-output-directory>\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder remove-form <template> <name> <new-output>\n  vba-builder add-form <template> <donor> <name> <new-output>\n  vba-builder add-vbe-form <template> <form.frm> <form.frx> <code-page> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n  vba-builder export-project <template> <new-directory>\n  vba-builder build-project <template> <project-directory> <new-output>\n  vba-builder export-class <template> <name> <new.cls> [--native]\n  vba-builder add-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder replace-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder export-form <template> <name> <new-directory>\n  vba-builder verify-form <template> <name> <snapshot-directory>\n  vba-builder export-vbe-form <template> <name> <new-directory>\n  vba-builder verify-vbe-form <form.frm> <form.frx> <code-page>\n  vba-builder extract-vbe-form-code <form.frm> <form.frx> <code-page> <new-code-file>\n  vba-builder replace-vbe-form <template> <name> <form.frm> <form.frx> <new-output>\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
+        "VBA Builder {}\n\nUSAGE:\n  vba-builder create-project <manifest.toml> <new.bin>\n  vba-builder create-swp <manifest.toml> <new.swp>\n  vba-builder office-inspect <file.xlsm|docm|pptm>\n  vba-builder office-extract <file> <new.bin>\n  vba-builder office-replace <file> <module> <source> <new-file>\n  vba-builder list-references <file>\n  vba-builder audit-references <file>\n  vba-builder diagnose <file> <new-report.toml>\n  vba-builder compare-projects <first-file> <second-file>\n  vba-builder verify-build <manifest.toml> <swp|bin>\n  vba-builder plan-reference-paths <project.swp|bin> <new-plan.toml>\n  vba-builder apply-reference-paths <project.swp|bin> <plan.toml> <new-output>\n  vba-builder make-host-kit <new-directory>\n  vba-builder check-host-report <report.toml> <tested-artifact>\n  vba-builder add-reference <template> <reference.toml> <new-output>\n  vba-builder remove-reference <template> <name> <new-output>\n  vba-builder copy-references <template> <donor> <new-output>\n  vba-builder batch-validate <directory>\n  vba-builder batch-create-swp <projects-directory> <new-output-directory>\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder remove-form <template> <name> <new-output>\n  vba-builder add-form <template> <donor> <name> <new-output>\n  vba-builder add-vbe-form <template> <form.frm> <form.frx> <code-page> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n  vba-builder export-project <template> <new-directory>\n  vba-builder build-project <template> <project-directory> <new-output>\n  vba-builder export-class <template> <name> <new.cls> [--native]\n  vba-builder add-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder replace-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder export-form <template> <name> <new-directory>\n  vba-builder verify-form <template> <name> <snapshot-directory>\n  vba-builder export-vbe-form <template> <name> <new-directory>\n  vba-builder verify-vbe-form <form.frm> <form.frx> <code-page>\n  vba-builder extract-vbe-form-code <form.frm> <form.frx> <code-page> <new-code-file>\n  vba-builder replace-vbe-form <template> <name> <form.frm> <form.frx> <new-output>\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -58,6 +58,44 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return Err(
                     "one or more references require manual review (or none are declared)".into(),
                 );
+            }
+        }
+        ("diagnose", 3) => {
+            let r = vba_core::diagnostics::write_report(Path::new(&args[1]), Path::new(&args[2]))?;
+            println!(
+                "Structural report: {} modules, {} references, {} CFB entries. SHA-256: {}. Keep the report local; no host test performed.",
+                r.modules.len(),
+                r.references.len(),
+                r.entries.len(),
+                r.artifact_sha256
+            );
+        }
+        ("compare-projects", 3) | ("verify-build", 3) => {
+            let r = if cmd == "compare-projects" {
+                vba_core::diagnostics::inspect(Path::new(&args[1]))?
+                    .compare(&vba_core::diagnostics::inspect(Path::new(&args[2]))?)
+            } else {
+                let swp = match args[2].to_str() {
+                    Some("swp") => true,
+                    Some("bin") => false,
+                    _ => return Err("verify-build format must be swp or bin".into()),
+                };
+                vba_core::diagnostics::verify_build(Path::new(&args[1]), swp)?
+            };
+            println!(
+                "Artifact bytes equal: {}; embedded project bytes equal: {}; logical CFB inventory equal: {}; source modules equal: {}; reference records equal: {}; stream/storage inventory equal: {}.",
+                r.artifact_equal,
+                r.project_bytes_equal,
+                r.logical_equal,
+                r.modules_equal,
+                r.references_equal,
+                r.inventory_equal
+            );
+            println!(
+                "Logical comparison excludes CFB timestamps, allocation and outer Office document data. No native VBA-host evidence."
+            );
+            if !r.logical_equal {
+                return Err("logical VBA project differs".into());
             }
         }
         ("plan-reference-paths", 3) | ("apply-reference-paths", 4) => {

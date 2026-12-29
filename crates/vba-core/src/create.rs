@@ -234,6 +234,13 @@ fn build_format(manifest: &Path, output: &Path, swp: bool) -> Result<Report> {
             "new output must have .{extension} extension"
         )));
     }
+    let (bytes, report) = serialize(manifest, swp)?;
+    rebuild::write_output(output, &bytes)?;
+    Ok(report)
+}
+
+/// Generate and verify a new container in memory, without writing any output.
+pub(crate) fn serialize(manifest: &Path, swp: bool) -> Result<(Vec<u8>, Report)> {
     let parent = Path::new(if swp { "/apc/The VBA Project" } else { "/" });
     let storage = parent.join("VBA");
     file(manifest)?;
@@ -350,10 +357,10 @@ fn build_format(manifest: &Path, output: &Path, swp: bool) -> Result<Report> {
             return Err(Error::format("generated stream failed read-back"));
         }
     }
-    rebuild::write_output(output, &bytes)?;
-    Ok(Report {
+    let report = Report {
         modules: names.len(),
         references: m.references.len(),
         bytes: bytes.len(),
-    })
+    };
+    Ok((bytes, report))
 }

@@ -333,6 +333,13 @@ fn input(file: &Path) -> Result<(Host, Vec<u8>)> {
     Ok((host(file)?, rebuild::load(file, MAX_FILE)?))
 }
 
+/// Read and validate the embedded part of the exact supplied package.
+pub(crate) fn embedded_bytes(file: &Path, bytes: &[u8]) -> Result<Vec<u8>> {
+    let raw = project_bytes(&mut open(bytes)?, host(file)?)?;
+    validated(&raw)?;
+    Ok(raw)
+}
+
 /// Inspect an embedded VBA project. Never executes code.
 pub fn inspect(file: &Path) -> Result<Project> {
     let (h, bytes) = input(file)?;

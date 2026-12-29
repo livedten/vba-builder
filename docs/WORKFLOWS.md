@@ -100,7 +100,7 @@ necessary. The GUI can be pointed to an alternate CLI with --cli. It provides
 file selectors, explicit output paths and a result log for the common
 operations. CLI command mapping is tested headlessly; native GUI rendering and
 interactive workflows still require desktop testing. This is a lightweight
-preview, not the planned native Rust GUI.
+preview, separate from the native Rust GUI below.
 
 ## Local registry diagnosis and native testing
 
@@ -149,3 +149,43 @@ means no output project. The source remains untouched, and normal cache
 invalidation is applied to the new unsigned/unprotected copy. A matching path is
 not proof that the file exists or can be bound. Test the result in VBE. Only
 standalone .swp and raw .bin are supported; Office package repair is not yet supported.
+
+
+## Native Rust GUI (Windows x64 preview)
+
+Extract the Windows CI package and run `vba-builder-gui.exe`. Keep
+`vba-builder.exe` beside it. No Python installation is needed.
+Choose one of 20 operations, type the required local paths (without wrapping
+them in quotes), and select Run operation. New output locations must not exist.
+The GUI starts only the adjacent CLI with a fixed command allowlist and literal
+arguments, never a shell or VBA host. The operation runs asynchronously and the
+window displays the exit status and log; closing is disabled while writing.
+This initial native preview uses a fixed-size Win32 layout and typed paths;
+file pickers, localization, DPI/accessibility and interactive testing remain
+pending. The optional Tk GUI still has file selectors and works cross-platform.
+
+## Local fingerprints and repeatability
+
+```powershell
+vba-builder diagnose MyMacro.swp LocalDiagnostic.toml
+vba-builder compare-projects MyMacro.swp MyMacro-new.swp
+vba-builder verify-build project.toml swp
+vba-builder verify-build project.toml bin
+```
+
+The diagnostic is based on one bounded read of the artifact. It fingerprints
+source text, exact ordered reference records and every CFB stream/storage
+(including designer data). It records names and hashes, not VBA source or
+registered paths. Keep the report private. A comparison reports artifact-byte
+equality, embedded-project byte equality and logical CFB inventory equality
+separately. Logical comparison does not cover CFB allocation, CFB timestamps or
+outer Office document contents. A difference returns nonzero. A match does not
+prove VBA syntax, compilation, native binding or document-content equality.
+Verify-build serializes the inputs twice in memory and checks logical equality;
+actual binary equality may differ because CFB creation writes timestamps.
+
+CI creates the release archive twice from the same existing binary/doc payload,
+checks byte equality and reads back the archive. BUILD-INFO contains the compiler,
+commit and binary hashes, and SHA256SUMS covers the archive. This is deterministic
+packaging with identical inputs and compressor versions, not an independently
+reproduced compiler binary or stable release.

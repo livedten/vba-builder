@@ -1844,3 +1844,65 @@ fn parallel_test_directories_are_unique() {
     let paths: std::collections::BTreeSet<_> = folders.iter().map(|f| f.0.clone()).collect();
     assert_eq!(paths.len(), folders.len());
 }
+
+#[test]
+fn diagnostics_and_logical_reproducibility() {
+    use vba_core::diagnostics;
+    let temp = Temp::new();
+    let manifest = create_fixture(&temp, &format!("{CREATE_MANIFEST}{CREATE_REFERENCE}"));
+    for swp in [false, true] {
+        let r = diagnostics::verify_build(&manifest, swp).unwrap();
+        assert!(r.logical_equal && r.modules_equal && r.references_equal && r.inventory_equal);
+    }
+    let input = temp.0.join("diagnostic.bin");
+    vba_core::create::build(&manifest, &input).unwrap();
+    let original = fs::read(&input).unwrap();
+    let report = temp.0.join("report.toml");
+    let a = diagnostics::write_report(&input, &report).unwrap();
+    let txt = fs::read_to_string(&report).unwrap();
+    assert!(txt.contains("artifact_sha256") && txt.contains("record_sha256"));
+    assert!(!txt.contains("Привет") && !txt.contains("Synthetic"));
+    assert!(diagnostics::write_report(&input, &report).is_err());
+    assert_eq!(fs::read(&input).unwrap(), original);
+    assert_eq!(diagnostics::inspect(&input).unwrap(), a);
+    let source = temp.0.join("modules/Main.bas");
+    fs::write(
+        source,
+        "Attribute VB_Name = \"Main\"\nOption Explicit\n' modified\n",
+    )
+    .unwrap();
+    let changed = temp.0.join("changed.bin");
+    vba_core::create::build(&manifest, &changed).unwrap();
+    let r = a.compare(&diagnostics::inspect(&changed).unwrap());
+    assert!(!r.logical_equal && !r.modules_equal && !r.inventory_equal && r.references_equal);
+    assert!(!r.artifact_equal);
+}
+
+#[test]
+fn diagnostics_distinguish_office_package_from_embedded_project() {
+    let temp = Temp::new();
+    let m = create_fixture(&temp, CREATE_MANIFEST);
+    let raw = temp.0.join("raw.bin");
+    vba_core::create::build(&m, &raw).unwrap();
+    let raw_bytes = fs::read(&raw).unwrap();
+    for ext in ["xlsm", "docm", "pptm"] {
+        let a = temp.0.join(format!("a.{ext}"));
+        let b = temp.0.join(format!("b.{ext}"));
+        office_fixture(&a, &raw_bytes, ext, None, "vbaProject.bin");
+        office_fixture(
+            &b,
+            &raw_bytes,
+            ext,
+            Some("docProps/extra.xml"),
+            "vbaProject.bin",
+        );
+        let p = vba_core::diagnostics::inspect(&a).unwrap();
+        let q = vba_core::diagnostics::inspect(&b).unwrap();
+        let r = p.compare(&q);
+        assert!(r.logical_equal && r.project_bytes_equal && !r.artifact_equal);
+        assert_eq!(
+            p.project_sha256,
+            vba_core::diagnostics::inspect(&raw).unwrap().project_sha256
+        );
+    }
+}

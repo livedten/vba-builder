@@ -24,6 +24,28 @@ def command(*args: str) -> str:
     return subprocess.check_output(args, cwd=ROOT, text=True).strip()
 
 
+def archive_bytes(files, windows: bool) -> bytes:
+    """Stable archive bytes for the same payload and compression implementation."""
+    raw = io.BytesIO()
+    if windows:
+        with zipfile.ZipFile(raw, "w", compression=zipfile.ZIP_DEFLATED) as out:
+            for path, (data, mode) in sorted(files.items()):
+                entry = zipfile.ZipInfo(path, (1980, 1, 1, 0, 0, 0))
+                entry.create_system = 3
+                entry.external_attr = (0o100000 | mode) << 16
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                out.writestr(entry, data)
+    else:
+        with gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as compressed, tarfile.open(fileobj=compressed, mode="w") as out:
+            for path, (data, mode) in sorted(files.items()):
+                entry = tarfile.TarInfo(path)
+                entry.size = len(data)
+                entry.mode = mode
+                entry.mtime = 0
+                out.addfile(entry, io.BytesIO(data))
+    return raw.getvalue()
+
+
 def package() -> None:
     subprocess.check_call([sys.executable, "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py"], cwd=ROOT)
     version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))[
@@ -42,6 +64,15 @@ def package() -> None:
     if command(str(executable), "--version") != f"vba-builder {version}":
         raise RuntimeError("binary version differs from Cargo.toml")
     binary = executable.read_bytes()
+    # Independent in-memory reconstructions of the public example, both formats.
+    for fmt in ("swp", "bin"):
+        subprocess.check_call([str(executable), "verify-build", str(ROOT / "examples/create/project.toml"), fmt], cwd=ROOT)
+    gui = None
+    if target == "x86_64-pc-windows-msvc":
+        gui = (ROOT / "target/release/vba-builder-gui.exe").read_bytes()
+    binary_hashes = f"Binary SHA-256: {sha(binary)}\n"
+    if gui is not None:
+        binary_hashes += f"GUI SHA-256: {sha(gui)}\n"
     commit = os.environ.get("GITHUB_SHA") or command("git", "rev-parse", "HEAD")
     files = {
         name: (binary, 0o755),
@@ -51,6 +82,9 @@ def package() -> None:
             0o644,
         ),
         "README.md": ((ROOT / "README.md").read_bytes(), 0o644),
+        "README.ru.md": ((ROOT / "docs/README.ru.md").read_bytes(), 0o644),
+        "CHANGELOG.md": ((ROOT / "CHANGELOG.md").read_bytes(), 0o644),
+        "ROADMAP.md": ((ROOT / "docs/ROADMAP.md").read_bytes(), 0o644),
         "vba_builder_gui.py": ((ROOT / "tools/vba_builder_gui.py").read_bytes(), 0o644),
         "WORKFLOWS.md": ((ROOT / "docs/WORKFLOWS.md").read_bytes(), 0o644),
         "CREATE.md": ((ROOT / "docs/CREATE.md").read_bytes(), 0o644),
@@ -59,23 +93,23 @@ def package() -> None:
         "BUILD-INFO.txt": (
             (
                 f"Version: {version}\nTarget: {target}\nCommit: {commit}\n"
-                f"Binary SHA-256: {sha(binary)}\n{compiler}\n"
+                f"{binary_hashes}{compiler}\n"
                 "CI artifact; native VBA-host compatibility is not established by this build.\n"
             ).encode("utf-8"),
             0o644,
         ),
     }
+    if gui is not None:
+        files["vba-builder-gui.exe"] = (gui, 0o755)
     DIST.mkdir(exist_ok=True)
     suffix = "zip" if windows else "tar.gz"
     archive = DIST / f"vba-builder-{version}-{target}.{suffix}"
+    payload = archive_bytes(files, windows)
+    if archive_bytes(files, windows) != payload:
+        raise RuntimeError("archive repeatability check failed")
+    with archive.open("xb") as out:
+        out.write(payload)
     if windows:
-        with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as out:
-            for path, (data, mode) in sorted(files.items()):
-                entry = zipfile.ZipInfo(path, (1980, 1, 1, 0, 0, 0))
-                entry.create_system = 3
-                entry.external_attr = (0o100000 | mode) << 16
-                entry.compress_type = zipfile.ZIP_DEFLATED
-                out.writestr(entry, data)
         with zipfile.ZipFile(archive) as check:
             if check.testzip() is not None or set(check.namelist()) != set(files):
                 raise RuntimeError("ZIP verification failed")
@@ -83,15 +117,6 @@ def package() -> None:
                 if check.read(path) != data:
                     raise RuntimeError(f"ZIP entry differs: {path}")
     else:
-        with archive.open("xb") as raw, gzip.GzipFile(
-            filename="", fileobj=raw, mode="wb", mtime=0
-        ) as compressed, tarfile.open(fileobj=compressed, mode="w") as out:
-            for path, (data, mode) in sorted(files.items()):
-                entry = tarfile.TarInfo(path)
-                entry.size = len(data)
-                entry.mode = mode
-                entry.mtime = 0
-                out.addfile(entry, io.BytesIO(data))
         with tarfile.open(archive, "r:gz") as check:
             if set(check.getnames()) != set(files):
                 raise RuntimeError("tar verification failed")

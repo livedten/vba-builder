@@ -8,7 +8,9 @@
 | 0.4 (experimental form transfer, pair insertion/replacement and deletion) | UserForm designer snapshots and native-style FRM/FRX export/replacement with identical resource topology; verified designer subtree deletion; donor-based insertion (matching references); direct pair insertion with existing Microsoft Forms reference; reference insertion pending | Designer and binary-resource round trips in VBE |
 | 0.5 (experimental SWP creation implemented) | Template-free raw MS-OVBA CFB from BAS/CLS with explicit registered references; empirical APC/SWP envelope; compatible reference-block transfer enables FRM/FRX import | Real SOLIDWORKS 2023+ x64 test on a clean Windows machine |
 | 0.6 (alpha adapter implemented) | Canonical XLSM/DOCM/PPTM extract/replace; explicit registered reference add/remove, compatible donor-block copy, local Win64 registry audit and reviewed exact registered path repair; actual rebinding pending | Independent verified fixtures for each host |
-| 0.9 (early batch/GUI preview) | Batch SWP creation/validation; cross-platform Rust CLI; optional Tk GUI preview, native GUI and reproducibility pending | Reproducible releases, documented limitations |
+| 0.7 (diagnostics alpha) | Local TOML structural fingerprints, ordered reference records, VBA source and stream/storage comparison for standalone and embedded projects | Native binding and compiler diagnostics remain pending |
+| 0.8 (repeatability alpha) | In-memory build twice, logical CFB equality, exact binary comparison reported separately, deterministic archive envelope verification and hashes | Independent bit-reproducible executable builds and native host acceptance pending |
+| 0.9 (native GUI alpha preview) | Windows x64 Rust Win32 launcher (20 common operations, asynchronous CLI worker), cross-platform CLI/Tk preview, verified archives | Interactive desktop workflow/DPI/accessibility testing, release reproducibility and actual hosts pending |
 | 1.0 | Stable release | Host compatibility matrix, regression tests, no known critical defects |
 
 Access and AutoCAD are research targets, not promised support.

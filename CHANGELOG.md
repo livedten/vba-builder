@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0-alpha.1 — 2026-12-30
+
+- Combine the 0.7–0.9 engineering previews: local diagnostic TOML with SHA-256 fingerprints of artifact, embedded VBA, source modules, ordered reference records, streams and storages; no source text or registered library paths.
+- Add compare-projects and verify-build; independent in-memory builds compare logical CFB inventories and additionally report exact artifact equality. CFB timestamps are not altered. Office outer-package equality is reported separately.
+- Add separate native Windows x64 Rust GUI launcher for 20 common CLI operations, asynchronous worker, literal argument forwarding and local result log. Win32 FFI isolated from safe core/CLI; no Python or shell needed for the native launcher.
+- Verify archive bytes twice for the same payload and compression version, package native GUI for Windows, record binary hashes, include Russian docs, changelog and roadmap.
+- Native GUI interaction, independent bit-reproducible executable builds, compiler/COM binding and all VBA-host acceptance remain pending.
+
 ## 0.6.2-alpha.1 — 2026-12-30
 
 - Add two-step exact Win64 registered type-library path repair for standalone SWP/BIN projects, with SHA-256-bound local TOML plan and registry revalidation before writing a new copy.
