@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0-alpha.1 — 2026-12-29
+
+- Add explicit add-module, rename-module and remove-module commands for writable standard modules.
+- Synchronize module records/count, PROJECT declarations and PROJECTwm name mappings.
+- Preserve native per-stream ordering in projects with the same identities but differing list order.
+- Update target workspace entries on rename/remove; preserve protection data, references and designer resources.
+- Verify exact source/module identities and unchanged stream payloads before creating output.
+- Prevent collisions, unsupported module types, malformed name maps and obvious host metadata references.
+- Class/form creation, native host compilation and project manifest are still pending.
+
 ## 0.2.0-alpha.1 — 2026-12-29
 
 - Add lossless MS-OVBA compression and template-based build/replace commands.

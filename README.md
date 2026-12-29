@@ -2,7 +2,7 @@
 
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Status: 0.2.0-alpha.1 — experimental template-based serialization, not a VBA compiler.**
+**Status: 0.3.0-alpha.1 — experimental template-based serialization and standard-module management, not a VBA compiler.**
 
 ## Current scope
 
@@ -13,10 +13,11 @@ An open-source Rust toolkit for inspecting, extracting and eventually rebuilding
 - Inspect and validate readable binary structure, without executing any VBA.
 - Never overwrite the original file or an existing export directory.
 - Rebuild an existing CFB project from exported code or replace one module.
+- Add, rename or remove writable standard modules in an existing template; update dir, PROJECT and PROJECTwm together.
 - Encode MS-OVBA data, invalidate version-dependent caches and verify output by reading it back.
 - Preserve all other streams, including designer data, byte-for-byte; refuse protected projects and unrecognized signature streams.
 
-Class, document and form files are **code-only** exports; they do not contain importable designer definitions or FRX resources. ZIP-based Office documents, editable designer resources, adding/removing modules, template-free SWP generation, COM validation and GUI are not available in this alpha. A serialized SWP is not a host-validated macro. Synthetic fixtures are not usable host macros.
+Class, document and form files are **code-only** exports; they do not contain importable designer definitions or FRX resources. ZIP-based Office documents, editable designer resources, adding/removing classes or designer modules, template-free SWP generation, COM validation and GUI are not available in this alpha. A serialized SWP is not a host-validated macro. Synthetic fixtures are not usable host macros.
 
 ## Build
 
@@ -38,11 +39,17 @@ vba-builder extract example.swp exported
 vba-builder build example.swp exported rebuilt.swp
 # Or replace a single existing module:
 vba-builder replace example.swp Main exported/0001_Main.bas patched.swp
+# Explicit standard-module operations (always new outputs):
+vba-builder add-module example.swp Utilities Utilities.bas added.swp
+vba-builder rename-module added.swp Utilities Helpers renamed.swp
+vba-builder remove-module renamed.swp Helpers removed.swp
 ```
 
-On Windows use `target/release/vba-builder.exe` after compilation. The export path and rebuilt output must not exist. Keep the template and all exported source files. Do not add, remove or rename files in the exported directory. Source files carry numeric prefixes for collision-safe filenames; their internal VBA names are unchanged. The builder converts UTF-8 back into the original project code page without lossy replacement. UTF-8 text may require conversion before manual import into legacy VBE. Validation checks readability, not VBA syntax, runtime behavior, digital signatures, or host compatibility.
+On Windows use `target/release/vba-builder.exe` after compilation. The export path and rebuilt output must not exist. Keep the template and all exported source files. The build command does not infer module identity changes from filenames; use the dedicated structural commands and re-extract after changing the module set. Source files carry numeric prefixes for collision-safe filenames; their internal VBA names are unchanged. The builder converts UTF-8 back into the original project code page without lossy replacement. UTF-8 text may require conversion before manual import into legacy VBE. Validation checks readability, not VBA syntax, runtime behavior, digital signatures, or host compatibility.
 
 For limitations, cache handling, and a manual SOLIDWORKS test procedure, see [template rebuilding](docs/REBUILD.md).
+
+For structural edits, see [standard-module management](docs/STRUCTURE.md). Rename/remove do not update call sites in other modules; review source references before host testing.
 
 See [roadmap](docs/ROADMAP.md), [format notes](docs/FORMAT.md), [security](SECURITY.md), [Russian overview](docs/README.ru.md).
 

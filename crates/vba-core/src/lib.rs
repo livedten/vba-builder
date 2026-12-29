@@ -2,6 +2,7 @@
 pub mod compression;
 pub mod dir;
 pub mod rebuild;
+pub mod structure;
 
 use std::{
     fmt,

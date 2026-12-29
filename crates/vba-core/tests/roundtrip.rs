@@ -142,11 +142,23 @@ fn fixture(input: &std::path::Path, state: u8, signed: bool) {
         .unwrap()
         .write_all(
             format!(
-                "Module=Main\r\nClass=Options\r\nBaseClass=Dialog\r\nCMG=\"{}\"\r\n",
+                "Module=Main\r\nClass=Options\r\nBaseClass=Dialog\r\nCMG=\"{}\"\r\n\r\n[Workspace]\r\nMain=0, 0, 0, 0, C\r\n",
                 protection(state)
             )
             .as_bytes(),
         )
+        .unwrap();
+    let mut wm = Vec::new();
+    for name in ["Main", "Options", "Dialog"] {
+        wm.extend(name.as_bytes());
+        wm.push(0);
+        wm.extend(unicode(name));
+        wm.extend([0, 0]);
+    }
+    wm.extend([0, 0]);
+    c.create_stream("/apc/PROJECTwm")
+        .unwrap()
+        .write_all(&wm)
         .unwrap();
     c.create_stream("/apc/VBA/dir")
         .unwrap()
@@ -274,4 +286,181 @@ fn rebuild_protection_signatures_and_errors() {
             .changed,
         1
     );
+}
+
+#[test]
+fn structural_add_rename_remove_roundtrip() {
+    use std::io::Read;
+    use vba_core::structure;
+    let temp = Temp::new();
+    let input = temp.0.join("template.swp");
+    fixture(&input, 0, false);
+    let original = fs::read(&input).unwrap();
+    let old = inspect(&input).unwrap();
+    let src = temp.0.join("Utils.bas");
+    fs::write(
+        &src,
+        "Attribute VB_Name = \"Utils\"\nOption Explicit\n' Привет\n",
+    )
+    .unwrap();
+    let added = temp.0.join("added.swp");
+    let renamed = temp.0.join("renamed.swp");
+    let removed = temp.0.join("removed.swp");
+    assert_eq!(
+        structure::add(&input, "Utils", &src, &added)
+            .unwrap()
+            .modules,
+        4
+    );
+    let after_add = inspect(&added).unwrap();
+    assert_eq!(after_add.sources[3].name, "Utils");
+    assert_eq!(
+        after_add.sources[3].text,
+        "Attribute VB_Name = \"Utils\"\r\nOption Explicit\r\n' Привет\r\n"
+    );
+    assert_eq!(
+        structure::rename(&added, "Utils", "Utilities", &renamed)
+            .unwrap()
+            .modules,
+        4
+    );
+    let after_rename = inspect(&renamed).unwrap();
+    assert_eq!(after_rename.sources[3].name, "Utilities");
+    assert!(
+        after_rename.sources[3]
+            .text
+            .starts_with("Attribute VB_Name = \"Utilities\"")
+    );
+    assert_eq!(
+        structure::remove(&renamed, "Utilities", &removed)
+            .unwrap()
+            .modules,
+        3
+    );
+    let final_p = inspect(&removed).unwrap();
+    assert!(
+        final_p
+            .sources
+            .iter()
+            .zip(old.sources.iter())
+            .all(|(a, b)| a.name == b.name && a.text == b.text && a.kind == b.kind)
+    );
+    let mut c = cfb::open(&removed).unwrap();
+    let mut data = Vec::new();
+    c.open_stream("/apc/Dialog/f")
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
+    assert_eq!(data, b"designer data");
+    assert!(!c.is_stream("/apc/VBA/Utilities"));
+    assert!(!c.is_stream("/apc/VBA/Utils"));
+    assert_eq!(fs::read(input).unwrap(), original);
+}
+
+#[test]
+fn rename_existing_preserves_workspace_and_metadata() {
+    use std::io::Read;
+    let temp = Temp::new();
+    let input = temp.0.join("original.swp");
+    let output = temp.0.join("renamed.swp");
+    fixture(&input, 0, false);
+    vba_core::structure::rename(&input, "Main", "EntryPoint", &output).unwrap();
+    let result = inspect(&output).unwrap();
+    assert_eq!(result.sources[0].name, "EntryPoint");
+    let mut c = cfb::open(&output).unwrap();
+    let mut text = String::new();
+    c.open_stream("/apc/PROJECT")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert!(text.contains("Module=EntryPoint\r\n"));
+    assert!(text.contains("EntryPoint=0, 0, 0, 0, C\r\n"));
+    assert!(!text.contains("Main="));
+}
+
+#[test]
+fn structural_guards_no_output() {
+    use vba_core::structure;
+    let temp = Temp::new();
+    let input = temp.0.join("template.swp");
+    fixture(&input, 0, false);
+    let output = temp.0.join("output.swp");
+    let src = temp.0.join("source.bas");
+    fs::write(&src, "Attribute VB_Name = \"Main\"\nOption Explicit\n").unwrap();
+    assert!(structure::add(&input, "Main", &src, &output).is_err());
+    assert!(structure::add(&input, "Bad/Name", &src, &output).is_err());
+    assert!(structure::add(&input, "Different", &src, &output).is_err());
+    assert!(structure::rename(&input, "Main", "Options", &output).is_err());
+    assert!(structure::rename(&input, "Dialog", "Test", &output).is_err());
+    assert!(structure::remove(&input, "Options", &output).is_err());
+    assert!(!output.exists());
+    let mut c = cfb::open_rw(&input).unwrap();
+    let mut stream = c.open_stream("/apc/PROJECTwm").unwrap();
+    stream.set_len(0).unwrap();
+    stream.write_all(b"invalid").unwrap();
+    drop(stream);
+    drop(c);
+    assert!(structure::rename(&input, "Main", "Test", &output).is_err());
+    assert!(!output.exists());
+}
+
+#[test]
+fn structural_preserves_native_alternate_order() {
+    use std::io::Read;
+    let temp = Temp::new();
+    let input = temp.0.join("original.swp");
+    let output = temp.0.join("renamed.swp");
+    fixture(&input, 0, false);
+    {
+        let mut c = cfb::open_rw(&input).unwrap();
+        let text = format!(
+            "Class=Options\r\nModule=Main\r\nBaseClass=Dialog\r\nCMG=\"{}\"\r\n",
+            protection(0)
+        );
+        let mut s = c.open_stream("/apc/PROJECT").unwrap();
+        s.set_len(0).unwrap();
+        s.write_all(text.as_bytes()).unwrap();
+        drop(s);
+        let mut wm = Vec::new();
+        for name in ["Options", "Main", "Dialog"] {
+            wm.extend(name.as_bytes());
+            wm.push(0);
+            wm.extend(unicode(name));
+            wm.extend([0, 0]);
+        }
+        wm.extend([0, 0]);
+        let mut s = c.open_stream("/apc/PROJECTwm").unwrap();
+        s.set_len(0).unwrap();
+        s.write_all(&wm).unwrap();
+    }
+    vba_core::structure::rename(&input, "Main", "EntryPoint", &output).unwrap();
+    let p = inspect(&output).unwrap();
+    assert_eq!(
+        p.sources
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>(),
+        ["EntryPoint", "Options", "Dialog"]
+    );
+    let mut c = cfb::open(&output).unwrap();
+    let mut text = String::new();
+    c.open_stream("/apc/PROJECT")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert!(text.starts_with("Class=Options\r\nModule=EntryPoint\r\nBaseClass=Dialog\r\n"));
+    let mut wm = Vec::new();
+    c.open_stream("/apc/PROJECTwm")
+        .unwrap()
+        .read_to_end(&mut wm)
+        .unwrap();
+    let mut expected = Vec::new();
+    for name in ["Options", "EntryPoint", "Dialog"] {
+        expected.extend(name.as_bytes());
+        expected.push(0);
+        expected.extend(unicode(name));
+        expected.extend([0, 0]);
+    }
+    expected.extend([0, 0]);
+    assert_eq!(wm, expected);
 }

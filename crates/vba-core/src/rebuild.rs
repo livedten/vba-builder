@@ -21,7 +21,7 @@ pub struct Report {
     pub bytes: usize,
 }
 
-fn load(path: &Path, limit: u64) -> Result<Vec<u8>> {
+pub(crate) fn load(path: &Path, limit: u64) -> Result<Vec<u8>> {
     if !fs::metadata(path)?.is_file() {
         return Err(Error::format("input must be a regular file"));
     }
@@ -105,14 +105,14 @@ fn signature_guard(c: &mut Container) -> Result<()> {
     Ok(())
 }
 
-fn text_input(path: &Path) -> Result<String> {
+pub(crate) fn text_input(path: &Path) -> Result<String> {
     let data = load(path, MAX_STREAM)?;
     let value =
         String::from_utf8(data).map_err(|_| Error::format("replacement source must be UTF-8"))?;
     Ok(value.strip_prefix('\u{feff}').unwrap_or(&value).to_owned())
 }
 
-fn normalize(text: &str) -> String {
+pub(crate) fn normalize(text: &str) -> String {
     text.replace("\r\n", "\n")
         .replace('\r', "\n")
         .replace('\n', "\r\n")
@@ -147,25 +147,24 @@ fn validate_source(old: &str, new: &str) -> Result<()> {
     Ok(())
 }
 
-fn rewrite_stream(c: &mut Container, path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn rewrite_stream(c: &mut Container, path: &Path, bytes: &[u8]) -> Result<()> {
     let mut s = c.open_stream(path)?;
     s.set_len(0)?;
     s.write_all(bytes)?;
     Ok(())
 }
 
-fn stream_paths<F: Read + Seek>(c: &cfb::CompoundFile<F>) -> BTreeSet<PathBuf> {
+pub(crate) fn stream_paths<F: Read + Seek>(c: &cfb::CompoundFile<F>) -> BTreeSet<PathBuf> {
     c.walk()
         .filter(|e| e.is_stream())
         .map(|e| e.path().to_path_buf())
         .collect()
 }
 
-fn run(
+pub(crate) fn serialize(
     template: &Path,
-    output: &Path,
     make_replacements: impl FnOnce(&Project) -> Result<BTreeMap<usize, String>>,
-) -> Result<Report> {
+) -> Result<(Vec<u8>, Report)> {
     let original = load(template, MAX_FILE)?;
     let mut container = cfb::CompoundFile::open(Cursor::new(original.clone()))?;
     let project = inspect_container(&mut container)?;
@@ -312,20 +311,35 @@ fn run(
         }
         preserved_streams += 1;
     }
-    // Exclusive create after all checks: no overwrite or output if verification failed.
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    Ok(Report {
+    let report = Report {
         modules: expected.len(),
         changed,
         removed_cache_streams: caches.len(),
         preserved_streams,
         bytes: bytes.len(),
-    })
+    };
+    Ok((bytes, report))
+}
+
+pub(crate) fn write_output(output: &Path, bytes: &[u8]) -> Result<()> {
+    // Exclusive create after all checks: no overwrite or output if verification failed.
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn run(
+    template: &Path,
+    output: &Path,
+    make_replacements: impl FnOnce(&Project) -> Result<BTreeMap<usize, String>>,
+) -> Result<Report> {
+    let (bytes, report) = serialize(template, make_replacements)?;
+    write_output(output, &bytes)?;
+    Ok(report)
 }
 
 /// Replace the code of one existing standard, class or form module.

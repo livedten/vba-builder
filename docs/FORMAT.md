@@ -18,3 +18,10 @@ MS-OVBA stores a version-dependent cache prefix in each module stream. The write
 References and host-specific streams are preserved. The writer rejects nonzero or malformed project protection states and signature-like streams, except for an observed ten-byte empty APC signature marker at its exact expected path, which is retained unchanged. That marker handling is empirical, not a digital signature validation or a guarantee of host acceptance. No password, signature, or host security policy is changed.
 
 The compressor writes full raw chunks if compression expands them too much. An incompressible final partial chunk that cannot fit is rejected rather than padded and silently changing the source.
+
+
+## Standard-module set editing
+
+The writer records the exact range of every parsed MODULE record and the MODULES count field. Adding a standard module writes MODULENAME, MODULENAMEUNICODE, MODULESTREAMNAME and remaining mandatory records; rename replaces the name records while retaining the rest; removal drops only the target record and stream. All operations start from the cache-invalidated template serializer.
+
+PROJECT module declarations and relevant Workspace entries are edited without altering unrelated text. PROJECTwm is a null-terminated MBCS/UTF-16 name map. MS-OVBA specifies dir order; some observed APC templates instead follow PROJECT declaration order. The experimental writer accepts this native variant only when the identity sets are identical and the original name-map bytes exactly match one known ordering. It preserves the original per-stream order rather than normalizing it. Actual host acceptance of this variant is unverified.

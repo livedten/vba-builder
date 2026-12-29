@@ -3,7 +3,7 @@ use std::{env, path::Path, process::ExitCode};
 
 fn help() {
     println!(
-        "VBA Builder {}\n\nUSAGE:\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
+        "VBA Builder {}\n\nUSAGE:\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -70,6 +70,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 report.removed_cache_streams,
                 report.preserved_streams,
                 report.bytes
+            );
+        }
+        ("add-module", 5) | ("remove-module", 4) | ("rename-module", 5) => {
+            let input = Path::new(&args[1]);
+            let name = args[2].to_str().ok_or("module name must be Unicode")?;
+            let report = match cmd {
+                "add-module" => {
+                    vba_core::structure::add(input, name, Path::new(&args[3]), Path::new(&args[4]))?
+                }
+                "remove-module" => vba_core::structure::remove(input, name, Path::new(&args[3]))?,
+                "rename-module" => vba_core::structure::rename(
+                    input,
+                    name,
+                    args[3].to_str().ok_or("module name must be Unicode")?,
+                    Path::new(&args[4]),
+                )?,
+                _ => unreachable!(),
+            };
+            println!(
+                "Serialized {} modules; verified {} unrelated streams; {} bytes. Cross-module code references are not rewritten; host testing is required.",
+                report.modules, report.preserved_streams, report.bytes
             );
         }
         _ => {

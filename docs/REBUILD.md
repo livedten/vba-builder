@@ -1,4 +1,4 @@
-# Experimental rebuild (0.2.0-alpha.1)
+# Experimental rebuild (0.3.0-alpha.1)
 
 ## Procedure
 
@@ -28,4 +28,4 @@ Do not lower macro security settings, bypass protections, or publish a macro as 
 
 ## Limits
 
-Standalone CFB projects only; no new module/class/form creation, no designer import, no ZIP Office adapters. An existing template is required. Code-page loss and an incompressible final partial chunk are rejected instead of silently corrupting data. Module type/identity changes are not supported. The ten-byte empty APC signature marker is recognized empirically; actual host validation remains pending.
+Standalone CFB projects only; no new class/form creation, no designer import, no ZIP Office adapters. An existing template is required. Code-page loss and an incompressible final partial chunk are rejected instead of silently corrupting data. The build command does not infer module identity changes. Dedicated standard-module operations are documented in [STRUCTURE.md](STRUCTURE.md). The ten-byte empty APC signature marker is recognized empirically; actual host validation remains pending.

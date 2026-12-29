@@ -7,6 +7,10 @@ pub struct Module {
     pub stream: String,
     pub offset: usize,
     pub(crate) offset_position: usize,
+    pub(crate) record_start: usize,
+    pub(crate) record_end: usize,
+    pub(crate) names_end: usize,
+    pub(crate) readonly: bool,
     pub procedural: bool,
 }
 #[derive(Debug)]
@@ -15,6 +19,9 @@ pub struct Directory {
     pub codepage: u16,
     pub references: usize,
     pub modules: Vec<Module>,
+    pub(crate) count_position: usize,
+    pub(crate) modules_start: usize,
+    pub(crate) modules_end: usize,
 }
 
 struct Reader<'a> {
@@ -161,19 +168,23 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
         references += 1;
     }
     let count = r.fixed(0x0f, 2)?;
+    let count_position = r.pos - 2;
     let count = usize::from(u16::from_le_bytes([count[0], count[1]]));
     if count > 4096 {
         return Err(Error::format("too many modules"));
     }
     r.fixed(0x13, 2)?;
+    let modules_start = r.pos;
     let mut modules = Vec::with_capacity(count);
     for _ in 0..count {
+        let record_start = r.pos;
         let mut name = decode(r.record(0x19)?, codepage)?;
         if r.peek()? == 0x47 {
             name = utf16(r.record(0x47)?)?;
         }
         let _ansi_stream = r.record(0x1a)?;
         let stream = utf16(r.record(0x32)?)?;
+        let names_end = r.pos;
         r.record(0x1c)?;
         r.record(0x48)?;
         let b = r.fixed(0x31, 4)?;
@@ -192,7 +203,8 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
             }
             _ => return Err(Error::format("unknown module type")),
         };
-        if r.peek()? == 0x25 {
+        let readonly = r.peek()? == 0x25;
+        if readonly {
             r.fixed(0x25, 0)?;
         }
         if r.peek()? == 0x28 {
@@ -218,9 +230,14 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
             stream,
             offset,
             offset_position,
+            record_start,
+            record_end: r.pos,
+            names_end,
+            readonly,
             procedural,
         });
     }
+    let modules_end = r.pos;
     r.fixed(0x10, 0)?;
     if r.pos != data.len() {
         return Err(Error::format("unexpected trailing data in dir stream"));
@@ -230,5 +247,8 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
         codepage,
         references,
         modules,
+        count_position,
+        modules_start,
+        modules_end,
     })
 }
