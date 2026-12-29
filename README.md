@@ -2,7 +2,7 @@
 
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Status: 0.6.1-alpha.1 — experimental SWP creation, Office package adapter, references and batch tools, not a VBA compiler.**
+**Status: 0.6.2-alpha.1 — experimental SWP creation, Office package adapter, references and batch tools, not a VBA compiler.**
 
 ## Current scope
 
@@ -83,3 +83,5 @@ For structural edits, see [module and class management](docs/STRUCTURE.md). Rena
 See [UserForm designer snapshots](docs/FORMS.md), [roadmap](docs/ROADMAP.md), [format notes](docs/FORMAT.md), [security](SECURITY.md), [Russian overview](docs/README.ru.md).
 
 License: MIT.
+
+Windows x64: use `plan-reference-paths` and `apply-reference-paths` for explicitly reviewed exact registered reference path migration. See [workflows](docs/WORKFLOWS.md). This is not COM binding or native compilation.

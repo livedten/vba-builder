@@ -93,14 +93,14 @@ impl Report {
 
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
 #[derive(Debug)]
-enum Lookup {
+pub(crate) enum Lookup {
     Found(String),
     Absent,
     Error,
 }
 
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
-fn registry_key(id: &Libid, lcid: u32, platform: &str) -> String {
+pub(crate) fn registry_key(id: &Libid, lcid: u32, platform: &str) -> String {
     format!(
         "TypeLib\\{}\\{:x}.{:x}\\{lcid:x}\\{platform}",
         id.guid, id.major, id.minor
@@ -192,7 +192,7 @@ fn audit_records(
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn registry_lookup(key: &str, view64: bool) -> Lookup {
+pub(crate) fn registry_lookup(key: &str, view64: bool) -> Lookup {
     use winreg::{
         RegKey,
         enums::{

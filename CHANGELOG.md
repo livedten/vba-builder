@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2-alpha.1 — 2026-12-30
+
+- Add two-step exact Win64 registered type-library path repair for standalone SWP/BIN projects, with SHA-256-bound local TOML plan and registry revalidation before writing a new copy.
+- Preserve reference identity, names, descriptions, order and unrelated streams after normal cache invalidation; reject unsupported path syntax, stale/edited plans, protected targets and existing outputs. No fallback versions/locales, COM binding or library loading.
+- Add CLI/GUI commands and synthetic regression tests. All native host acceptance gates remain pending.
+
 ## 0.6.1-alpha.1 — 2026-12-30
 
 - Add read-only Windows x64 registered type-library audit using exact LIBID GUID, hexadecimal version and LCID; distinguish neutral locale, Win32-only, absent, unreadable and unsupported records. No file loading, network lookup, registry writes or automatic binding.

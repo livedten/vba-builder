@@ -18,6 +18,8 @@ OPERATIONS = {
     "Extract Office VBA": ("office-extract", (("Office file", "file"), ("New .bin", "save"))),
     "Replace Office module": ("office-replace", (("Office file", "file"), ("Module", "text"), ("Source", "file"), ("New Office file", "save"))),
     "Audit Windows x64 references": ("audit-references", (("Project", "file"),)),
+    "Plan Windows x64 reference paths": ("plan-reference-paths", (("Project .swp or .bin", "file"), ("New local TOML plan", "save"))),
+    "Apply Windows x64 reference paths": ("apply-reference-paths", (("Project .swp or .bin", "file"), ("Reviewed local plan", "file"), ("New project", "save"))),
     "Create native host test kit": ("make-host-kit", (("New kit folder", "newdir"),)),
     "Check local test report": ("check-host-report", (("Report TOML", "file"), ("Tested artifact", "file"))),
     "List references": ("list-references", (("Project", "file"),)),

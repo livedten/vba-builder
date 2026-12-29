@@ -128,3 +128,24 @@ an Office replacement module, and basic/forms reports for SOLIDWORKS, Excel,
 Word and PowerPoint. Every case starts not-run. See HOST_TEST.md. The report
 checker requires matching artifact SHA-256, builder version, host metadata
 and observations, but never certifies compatibility from a report alone.
+
+### Review and repair registered reference paths (Windows x64)
+
+```powershell
+vba-builder plan-reference-paths MyMacro.swp LocalPaths.toml
+# Review the original LIBIDs and new paths in LocalPaths.toml locally.
+vba-builder apply-reference-paths MyMacro.swp LocalPaths.toml MyMacro-repaired.swp
+vba-builder audit-references MyMacro-repaired.swp
+```
+
+The plan contains local machine paths and the source artifact SHA-256; keep it
+private and do not commit it. The apply command regenerates the exact plan from
+the current input and registry; edited or stale plans are rejected. Only exact
+GUID, version, LCID and Win64 registrations with conservative drive-letter paths
+representable in the project code page are eligible. No locale/version fallback,
+environment expansion, filesystem probes, library loading, registry writes or
+COM binding. Unsupported/control/project references remain unresolved. No changes
+means no output project. The source remains untouched, and normal cache
+invalidation is applied to the new unsigned/unprotected copy. A matching path is
+not proof that the file exists or can be bound. Test the result in VBE. Only
+standalone .swp and raw .bin are supported; Office package repair is not yet supported.

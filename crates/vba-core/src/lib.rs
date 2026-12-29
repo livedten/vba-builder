@@ -10,6 +10,7 @@ pub mod manifest;
 pub mod office;
 pub mod rebuild;
 pub mod reference_audit;
+pub mod reference_repair;
 pub mod references;
 pub mod structure;
 pub mod vbeform;
