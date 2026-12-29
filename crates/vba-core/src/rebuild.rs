@@ -172,6 +172,23 @@ pub(crate) fn serialize_bytes(
     original: Vec<u8>,
     make_replacements: impl FnOnce(&Project) -> Result<BTreeMap<usize, String>>,
 ) -> Result<(Vec<u8>, Report)> {
+    serialize_impl(original, make_replacements, false)
+}
+
+/// Code-only operations may preserve the original artifact when all source is unchanged.
+/// Structural callers must continue using serialize_bytes to invalidate dependent caches.
+pub(crate) fn serialize_source_bytes(
+    original: Vec<u8>,
+    make_replacements: impl FnOnce(&Project) -> Result<BTreeMap<usize, String>>,
+) -> Result<(Vec<u8>, Report)> {
+    serialize_impl(original, make_replacements, true)
+}
+
+fn serialize_impl(
+    original: Vec<u8>,
+    make_replacements: impl FnOnce(&Project) -> Result<BTreeMap<usize, String>>,
+    preserve_noop: bool,
+) -> Result<(Vec<u8>, Report)> {
     let mut container = cfb::CompoundFile::open(Cursor::new(original.clone()))?;
     let project = inspect_container(&mut container)?;
     signature_guard(&mut container)?;
@@ -185,6 +202,23 @@ pub(crate) fn serialize_bytes(
     )?;
     check_protection(&declarations)?;
     let replacements = make_replacements(&project)?;
+    if replacements.keys().any(|&i| i >= project.sources.len()) {
+        return Err(Error::format("replacement index out of bounds"));
+    }
+    if preserve_noop
+        && replacements
+            .iter()
+            .all(|(&i, text)| normalize(&project.sources[i].text) == normalize(text))
+    {
+        let report = Report {
+            modules: project.sources.len(),
+            changed: 0,
+            removed_cache_streams: 0,
+            preserved_streams: stream_paths(&container).len(),
+            bytes: original.len(),
+        };
+        return Ok((original, report));
+    }
     let dir_path = project.storage.join("dir");
     let mut meta = compression::decompress(
         &read_stream(&mut container, &dir_path)?,
@@ -343,7 +377,7 @@ fn run(
     output: &Path,
     make_replacements: impl FnOnce(&Project) -> Result<BTreeMap<usize, String>>,
 ) -> Result<Report> {
-    let (bytes, report) = serialize(template, make_replacements)?;
+    let (bytes, report) = serialize_source_bytes(load(template, MAX_FILE)?, make_replacements)?;
     write_output(output, &bytes)?;
     Ok(report)
 }

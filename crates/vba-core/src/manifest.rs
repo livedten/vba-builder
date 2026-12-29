@@ -155,7 +155,7 @@ pub fn build_project(template: &Path, folder: &Path, output: &Path) -> Result<re
             "template SHA-256 differs; use the original template or export a new project",
         ));
     }
-    let (bytes, report) = rebuild::serialize_bytes(original, |p| {
+    let (bytes, report) = rebuild::serialize_source_bytes(original, |p| {
         let expected = create_manifest(p, hash);
         if manifest != expected {
             return Err(Error::format(

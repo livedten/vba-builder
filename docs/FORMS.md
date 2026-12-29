@@ -54,11 +54,11 @@ and export. Do not label raw CFB stream snapshots as FRX files.
 vba-builder.exe export-vbe-form Original.swp Dialog Dialog.vbe
 vba-builder.exe verify-vbe-form Dialog.vbe/Dialog.frm Dialog.vbe/Dialog.frx 1251
 vba-builder.exe extract-vbe-form-code Dialog.vbe/Dialog.frm Dialog.vbe/Dialog.frx 1251 Dialog.code.txt
-vba-builder.exe replace Original.swp Dialog Dialog.code.txt Updated.swp
+vba-builder.exe replace-vbe-form Original.swp Dialog Dialog.vbe/Dialog.frm Dialog.vbe/Dialog.frx Updated.swp
 ```
 
 The pair is written in the project's original code page. Verification and code extraction
-require an explicit code page; do not assume 1251 for every project. Extracted code is UTF-8.
+require an explicit code page; do not assume 1251 for every project. Extracted code is UTF-8, and reflects the external FRM representation, not the complete internal module header. For code-only editing use the .frm.txt from export-project. Native-style export omits the template-owned VB_Base, VB_TemplateDerived and VB_Customizable attributes when present. Existing-form replacement restores these only from the verified original template when all visible attributes match exactly.
 Existing output paths are refused.
 
 This supports conventional Microsoft Forms UserForms with known VBFrame properties and portable
@@ -73,8 +73,7 @@ No form controls are interpreted or executed. The verifier checks container stru
 semantics of each control payload.
 
 **Native VBE import acceptance is pending.** Do not use generated pairs in a production project
-until verified in a disposable copy. The code-extraction path does not import the FRX design into
-a SWP; it retains the existing template design. See the subsequent existing-form replacement and donor-based insertion commands. See the [native acceptance gate](https://github.com/livedten/vba-builder/issues/1).
+until verified in a disposable copy. The code-extraction path does not import the FRX design into a SWP. See the subsequent existing-form replacement and donor-based insertion commands. See the [native acceptance gate](https://github.com/livedten/vba-builder/issues/1).
 
 ## Replace an existing form (0.4.2-alpha.1)
 

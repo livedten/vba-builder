@@ -337,6 +337,63 @@ fn wrap(s: &forms::Snapshot, frame: &Frame) -> Result<Vec<u8>> {
     Ok(result)
 }
 
+// The VBE external UserForm representation omits these template-owned
+// internal attributes. Never invent them for a replacement; retain the
+// existing template values only if every visible attribute matches exactly.
+fn internal_only_attribute(line: &str) -> bool {
+    line.split_once('=').is_some_and(|(key, _)| {
+        [
+            "Attribute VB_Base",
+            "Attribute VB_TemplateDerived",
+            "Attribute VB_Customizable",
+        ]
+        .iter()
+        .any(|expected| key.trim().eq_ignore_ascii_case(expected))
+    })
+}
+
+fn attribute_header(code: &str) -> (&str, &str) {
+    let len = code
+        .split_inclusive("\r\n")
+        .take_while(|line| {
+            line.split_once('=').is_some_and(|(key, _)| {
+                key.trim().to_ascii_lowercase().starts_with("attribute vb_") && !key.contains('.')
+            })
+        })
+        .map(str::len)
+        .sum();
+    code.split_at(len)
+}
+
+fn external_code(code: &str) -> String {
+    let code = rebuild::normalize(code);
+    let (header, body) = attribute_header(&code);
+    let mut result: String = header
+        .split_inclusive("\r\n")
+        .filter(|line| !internal_only_attribute(line))
+        .collect();
+    result.push_str(body);
+    result
+}
+
+fn restore_template_attributes(old: &str, incoming: &str) -> Result<String> {
+    let old = rebuild::normalize(old);
+    let incoming = rebuild::normalize(incoming);
+    let (old_header, _) = attribute_header(&old);
+    let (incoming_header, body) = attribute_header(&incoming);
+    if incoming_header == old_header {
+        return Ok(incoming);
+    }
+    let external = external_code(&old);
+    let (external_header, _) = attribute_header(&external);
+    if incoming_header != external_header {
+        return Err(Error::format(
+            "FRM attributes differ from the template's visible or complete attributes",
+        ));
+    }
+    Ok(format!("{old_header}{body}"))
+}
+
 /// Produce an experimental native-style pair, in the template's original code page.
 pub fn export(template: &Path, name: &str, out: &Path) -> Result<()> {
     let s = forms::snapshot(template, name)?;
@@ -382,7 +439,7 @@ pub fn export(template: &Path, name: &str, out: &Path) -> Result<()> {
         }
     }
     text.push_str("End\r\n");
-    text.push_str(&rebuild::normalize(&s.code));
+    text.push_str(&external_code(&s.code));
     let bytes = classfile::encoded(&text, s.designer.code_page)?;
     let frx = wrap(&s, &frame)?;
     pair(&decode(&bytes, s.designer.code_page)?, &frx, &filename)?;
@@ -603,11 +660,16 @@ pub fn replace(
         let encoded = internal_frame(&frame.name, &properties, cp)?;
         edits.insert(frame_path, encoded);
     }
+    let replacement = restore_template_attributes(&module.text, &frame.code)?;
     drop(source);
     // The existing serializer verifies the protection/signature state, invalidates
     // all compiled caches, and verifies code + unchanged streams before this edit.
-    let (rebuilt, _) =
-        rebuild::serialize_bytes(original, |_| Ok(BTreeMap::from([(index, frame.code)])))?;
+    let replacements = |_: &crate::Project| Ok(BTreeMap::from([(index, replacement)]));
+    let (rebuilt, _) = if edits.is_empty() {
+        rebuild::serialize_source_bytes(original, replacements)?
+    } else {
+        rebuild::serialize_bytes(original, replacements)?
+    };
     let mut copy = cfb::CompoundFile::open(Cursor::new(rebuilt.clone()))?;
     let expected_paths = rebuild::stream_paths(&copy);
     for (path, data) in &edits {
@@ -667,5 +729,26 @@ mod tests {
         for bad in ["../Dialog", "NUL", "a:b", "a b", "1abc", ""] {
             assert!(!identifier(bad));
         }
+    }
+}
+
+#[cfg(test)]
+mod attribute_tests {
+    use super::*;
+    #[test]
+    fn native_form_attributes_are_projected_and_restored_without_guessing() {
+        let old = "Attribute VB_Name = \"Demo\"\r\nAttribute VB_Base = \"synthetic\"\r\nAttribute VB_GlobalNameSpace = False\r\nAttribute VB_TemplateDerived = False\r\nAttribute VB_Customizable = False\r\n\r\nOption Explicit\r\n";
+        let external = external_code(old);
+        assert!(!external.contains("VB_Base"));
+        assert!(!external.contains("VB_TemplateDerived"));
+        assert!(!external.contains("VB_Customizable"));
+        assert_eq!(restore_template_attributes(old, &external).unwrap(), old);
+        assert!(restore_template_attributes(old, &external.replace("False", "True")).is_err());
+        assert!(restore_template_attributes(old, &old.replace("synthetic", "other")).is_err());
+        let modified = external + "' comment\r\n";
+        assert_eq!(
+            restore_template_attributes(old, &modified).unwrap(),
+            format!("{old}' comment\r\n")
+        );
     }
 }

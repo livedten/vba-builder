@@ -247,6 +247,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Path::new(&args[3]),
                 )?
             };
+            if report.changed == 0 {
+                println!(
+                    "No source changes: copied original bytes exactly; no native compilation performed."
+                );
+            }
             println!(
                 "Serialized {} modules ({} changed); removed {} cache streams; verified {} unchanged streams; {} bytes. Host testing is required.",
                 report.modules,
@@ -306,6 +311,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Path::new(&args[2]),
                 Path::new(&args[3]),
             )?;
+            if report.changed == 0 {
+                println!(
+                    "No source changes: copied original bytes exactly; no native compilation performed."
+                );
+            }
             println!(
                 "Serialized {} modules ({} changed); verified {} unchanged streams; {} bytes. Host testing is required.",
                 report.modules, report.changed, report.preserved_streams, report.bytes
@@ -408,6 +418,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             } else {
                 let report = vba_core::rebuild::replace_class(template, name, src, out, native)?;
+                if report.changed == 0 {
+                    println!(
+                        "No source changes: copied original bytes exactly; no native compilation performed."
+                    );
+                }
                 println!(
                     "Serialized {} modules ({} changed); verified {} unchanged streams. Host testing is required.",
                     report.modules, report.changed, report.preserved_streams

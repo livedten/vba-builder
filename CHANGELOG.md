@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.2-alpha.1 — 2026-12-30
+
+- Preserve the exact input bytes on unchanged code-only template builds and replacements, after existing protection, source and manifest checks. Do not discard performance caches for an unchanged project.
+- Distinguish an exact-copy result from an experimental serialization containing changed source; retain cache invalidation for actual changes and structural operations.
+- Export VBE-style form pairs without the template-only VB_Base, VB_TemplateDerived and VB_Customizable attributes. Existing-form replacement restores these values from its template if all visible attributes match exactly; unrelated attribute changes remain rejected.
+- Add synthetic regression coverage for manifest and flat-folder builds and single-module replacement, including line-ending normalization.
+- A manually tested SOLIDWORKS template was rejected after cache-stripping serialization of unchanged source. This remains a native-host blocker for changed-source serialization; exact copying does not demonstrate compilation or native rebuild compatibility.
+
 ## 0.9.1-alpha.1 — 2026-12-30
 
 - Expand the native Windows launcher to all 41 CLI verbs (44 variants including native-code-page class operations); validate command coverage against CLI help.

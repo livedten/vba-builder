@@ -15,4 +15,6 @@
 
 Access and AutoCAD are research targets, not promised support.
 
+**Current blocker:** a manually observed SOLIDWORKS rejection of a cache-stripped unchanged template. Exact-copy handling is implemented for no-change code workflows; changed-source serialization, actual VBE form import and host runtime tests are still required.
+
 See [native host compatibility and acceptance](COMPATIBILITY.md). Local acceptance kit and fingerprint-checked report templates are available. No host release gate has been passed.

@@ -264,6 +264,34 @@ fn rebuild_multiple_components_and_preserve_designer() {
 }
 
 #[test]
+fn unchanged_source_build_preserves_exact_template_bytes() {
+    use vba_core::manifest;
+    let temp = Temp::new();
+    let input = temp.0.join("template.swp");
+    fixture(&input, 0, false);
+    let original = fs::read(&input).unwrap();
+    let exported = temp.0.join("project");
+    manifest::export_project(&input, &exported).unwrap();
+    let output = temp.0.join("project-copy.swp");
+    let report = manifest::build_project(&input, &exported, &output).unwrap();
+    assert_eq!(report.changed, 0);
+    assert_eq!(report.removed_cache_streams, 0);
+    assert_eq!(fs::read(&output).unwrap(), original);
+    let module = exported.join("modules/Main.bas");
+    let text = fs::read_to_string(&module).unwrap();
+    fs::write(&module, text.replace("\r\n", "\n")).unwrap();
+    let output = temp.0.join("replace-copy.swp");
+    let report = rebuild::replace(&input, "Main", &module, &output).unwrap();
+    assert_eq!(report.changed, 0);
+    assert_eq!(fs::read(&output).unwrap(), original);
+    let flat = temp.0.join("flat");
+    extract(&inspect(&input).unwrap(), &flat).unwrap();
+    let output = temp.0.join("flat-copy.swp");
+    assert_eq!(rebuild::build(&input, &flat, &output).unwrap().changed, 0);
+    assert_eq!(fs::read(&output).unwrap(), original);
+}
+
+#[test]
 fn rebuild_protection_signatures_and_errors() {
     let temp = Temp::new();
     let input = temp.0.join("template.swp");
@@ -765,6 +793,7 @@ fn native_style_form_pair_roundtrip_and_guards() {
         vbeform::replace(&input, "Dialog", &frm, &frx, &unchanged).unwrap(),
         0
     );
+    assert_eq!(fs::read(&unchanged).unwrap(), before);
     let modified = original_frm.replace("Demo", "Changed") + "' changed\r\n";
     fs::write(&frm, &modified).unwrap();
     // Alter only a synthetic nested object stream, retaining its logical identity.

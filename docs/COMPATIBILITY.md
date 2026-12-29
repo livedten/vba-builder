@@ -1,12 +1,12 @@
 # Native host compatibility and 1.0 release gate
 
-Status for 0.9.1-alpha.1: experimental. **No native VBA host has yet passed
+Status for 0.9.2-alpha.1: experimental. **No native VBA host has yet passed
 the complete acceptance suite.** Rust tests and CI builds do not establish
 VBE compatibility.
 
 | Host | Intended format | Structural test coverage | Actual host test |
 |---|---|---|---|
-| SOLIDWORKS 2023+ Windows x64 | SWP | Synthetic create/rebuild, form import and reference transfer; empirical envelope geometry | Pending |
+| SOLIDWORKS 2023+ Windows x64 | SWP | Synthetic create/rebuild, form import and reference transfer; empirical envelope geometry | Failed: cache-stripped unchanged template could not open; changed-source native acceptance pending |
 | Excel Windows x64 | XLSM | Synthetic canonical ZIP, VBA part extract and source replacement | Pending |
 | Word Windows x64 | DOCM | Synthetic canonical ZIP, VBA part extract and source replacement; supplemental data unchanged | Pending |
 | PowerPoint Windows x64 | PPTM | Synthetic canonical ZIP, VBA part extract and source replacement | Pending |
