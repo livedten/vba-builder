@@ -1320,3 +1320,196 @@ fn add_vbe_form_refuses_missing_reference_and_corrupted_pairs() {
     assert!(!output.exists());
     assert_eq!(fs::read(&target).unwrap(), before);
 }
+
+const CREATE_MANIFEST: &str = r#"
+schema_version = 1
+name = "NewProject"
+project_id = "12345678-9abc-4def-8123-456789abcdef"
+code_page = 1251
+
+[[modules]]
+name = "Main"
+kind = "standard"
+
+[[modules]]
+name = "Options"
+kind = "class"
+"#;
+
+const CREATE_REFERENCE: &str = r#"
+[[references]]
+name = "ExampleLibrary"
+guid = "87654321-cba9-4fed-8321-fedcba987654"
+major = 10
+minor = 11
+lcid = 1033
+path = 'C:\Synthetic\Example.tlb'
+description = "Example"
+"#;
+
+fn create_fixture(temp: &Temp, manifest: &str) -> PathBuf {
+    let path = temp.0.join("create.toml");
+    fs::create_dir_all(temp.0.join("modules")).unwrap();
+    fs::write(&path, manifest).unwrap();
+    fs::write(
+        temp.0.join("modules/Main.bas"),
+        "Attribute VB_Name = \"Main\"\nOption Explicit\n' Привет\n",
+    )
+    .unwrap();
+    fs::write(temp.0.join("modules/Options.cls"), class_text("Options")).unwrap();
+    path
+}
+
+#[test]
+fn create_new_project_from_sources() {
+    use std::io::Read;
+    let temp = Temp::new();
+    let manifest = create_fixture(&temp, &format!("{CREATE_MANIFEST}{CREATE_REFERENCE}"));
+    let output = temp.0.join("new.bin");
+    let result = vba_core::create::build(&manifest, &output).unwrap();
+    assert_eq!((result.modules, result.references), (2, 1));
+    let p = inspect(&output).unwrap();
+    assert_eq!(p.directory.name, "NewProject");
+    assert_eq!(p.directory.codepage, 1251);
+    assert_eq!(p.directory.references, 1);
+    assert_eq!(p.sources[0].kind, Kind::Standard);
+    assert!(p.sources[0].text.contains("Привет\r\n"));
+    assert_eq!(p.sources[1].kind, Kind::Class);
+    assert!(p.directory.modules.iter().all(|m| m.offset == 0));
+    let mut c = cfb::open(&output).unwrap();
+    let mut raw = Vec::new();
+    c.open_stream("/VBA/dir")
+        .unwrap()
+        .read_to_end(&mut raw)
+        .unwrap();
+    let dir = compression::decompress(&raw, 1024 * 1024).unwrap();
+    let libid =
+        b"*\\G{87654321-CBA9-4FED-8321-FEDCBA987654}#A.B#409#C:\\Synthetic\\Example.tlb#Example";
+    assert!(dir.windows(libid.len()).any(|w| w == libid));
+    let mut project = String::new();
+    c.open_stream("/PROJECT")
+        .unwrap()
+        .read_to_string(&mut project)
+        .unwrap();
+    assert!(project.contains("ID=\"{12345678-9ABC-4DEF-8123-456789ABCDEF}\""));
+    // Independent decoding of new-project protection metadata.
+    let key = b"{12345678-9ABC-4DEF-8123-456789ABCDEF}"
+        .iter()
+        .fold(0u8, |acc, &b| acc.wrapping_add(b));
+    for (field, expected) in [
+        ("CMG", &[0, 0, 0, 0][..]),
+        ("DPB", &[0][..]),
+        ("GC", &[255][..]),
+    ] {
+        let line = project
+            .lines()
+            .find(|line| line.starts_with(field))
+            .unwrap();
+        let hex = line.split('"').nth(1).unwrap();
+        let bytes: Vec<_> = (0..hex.len())
+            .step_by(2)
+            .map(|p| u8::from_str_radix(&hex[p..p + 2], 16).unwrap())
+            .collect();
+        assert_eq!(bytes[0] ^ bytes[1], 2);
+        assert_eq!(bytes[0] ^ bytes[2], key);
+        let mut last_plain = key;
+        let mut plain = Vec::new();
+        for i in 3..bytes.len() {
+            last_plain = bytes[i] ^ bytes[i - 2].wrapping_add(last_plain);
+            plain.push(last_plain);
+        }
+        let ignored = usize::from((bytes[0] & 6) / 2);
+        assert_eq!(
+            &plain[ignored..ignored + 4],
+            &(expected.len() as u32).to_le_bytes()
+        );
+        assert_eq!(&plain[ignored + 4..], expected);
+    }
+    drop(c);
+    // The existing template serializer must accept this new unlocked project.
+    let rebuilt = temp.0.join("rebuilt.bin");
+    rebuild::replace(&output, "Main", &temp.0.join("modules/Main.bas"), &rebuilt).unwrap();
+    assert_eq!(
+        inspect(&rebuilt).unwrap().sources[0].text,
+        p.sources[0].text
+    );
+    let additional = temp.0.join("Another.bas");
+    fs::write(
+        &additional,
+        "Attribute VB_Name = \"Another\"\nOption Explicit\n",
+    )
+    .unwrap();
+    let added = temp.0.join("added.bin");
+    vba_core::structure::add(&rebuilt, "Another", &additional, &added).unwrap();
+    assert_eq!(inspect(&added).unwrap().sources.len(), 3);
+    let removed = temp.0.join("removed.bin");
+    vba_core::structure::remove(&added, "Another", &removed).unwrap();
+    assert_eq!(inspect(&removed).unwrap().sources.len(), 2);
+    let before = fs::read(&output).unwrap();
+    assert!(vba_core::create::build(&manifest, &output).is_err());
+    assert_eq!(fs::read(&output).unwrap(), before);
+}
+
+#[test]
+fn create_rejects_bad_manifest_and_sources() {
+    let temp = Temp::new();
+    let output = temp.0.join("new.bin");
+    for invalid in [
+        CREATE_MANIFEST.replace("12345678-9abc-4def-8123-456789abcdef", "not-a-guid"),
+        CREATE_MANIFEST.replace(
+            "12345678-9abc-4def-8123-456789abcdef",
+            "00000000-0000-0000-0000-000000000000",
+        ),
+        CREATE_MANIFEST.replace("Options", "MAIN"),
+        CREATE_MANIFEST.replace("Options", "NUL"),
+        CREATE_MANIFEST.replace("class", "form"),
+        CREATE_MANIFEST.replace("1251", "1252"), // Cyrillic cannot round-trip
+        CREATE_MANIFEST.replace("schema_version = 1", "schema_version = 2"),
+        format!("{CREATE_MANIFEST}file = '../secret.bas'\n"),
+        format!(
+            "{CREATE_MANIFEST}{}",
+            CREATE_REFERENCE.replace("Example.tlb", "Example#bad.tlb")
+        ),
+    ] {
+        let manifest = create_fixture(&temp, &invalid);
+        assert!(
+            vba_core::create::build(&manifest, &output).is_err(),
+            "{invalid}"
+        );
+        assert!(!output.exists());
+    }
+    let manifest = create_fixture(&temp, CREATE_MANIFEST);
+    assert!(vba_core::create::build(&manifest, &temp.0.join("bad.swp")).is_err());
+    fs::write(
+        temp.0.join("modules/Main.bas"),
+        "Attribute VB_Name = \"Other\"\n",
+    )
+    .unwrap();
+    assert!(vba_core::create::build(&manifest, &output).is_err());
+    fs::remove_file(temp.0.join("modules/Main.bas")).unwrap();
+    assert!(vba_core::create::build(&manifest, &output).is_err());
+    assert!(!output.exists());
+}
+
+#[test]
+fn create_without_references() {
+    let temp = Temp::new();
+    let manifest = create_fixture(&temp, CREATE_MANIFEST);
+    let output = temp.0.join("raw.bin");
+    vba_core::create::build(&manifest, &output).unwrap();
+    assert_eq!(inspect(&output).unwrap().directory.references, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn create_rejects_source_symlink() {
+    let temp = Temp::new();
+    let manifest = create_fixture(&temp, CREATE_MANIFEST);
+    let main = temp.0.join("modules/Main.bas");
+    let external = temp.0.join("external.bas");
+    fs::rename(&main, &external).unwrap();
+    std::os::unix::fs::symlink(&external, &main).unwrap();
+    let output = temp.0.join("raw.bin");
+    assert!(vba_core::create::build(&manifest, &output).is_err());
+    assert!(!output.exists());
+}

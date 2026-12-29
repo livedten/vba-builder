@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0-alpha.1 — 2026-12-29
+
+- Add create-project: generate a raw Win64 MS-OVBA CFB from a strict manifest and UTF-8 BAS/CLS sources, no existing macro needed.
+- Generate new unlocked PROJECT metadata, PROJECTwm, dir and cache-free code streams; optionally serialize registered type library references from explicit LIBIDs.
+- Verify exact output stream bytes, metadata, source identities and lossless text; reject unsupported component kinds, duplicate names, invalid GUIDs, symlinks and existing outputs.
+- Raw .bin only; SWP/APC envelope, form/control references, host compilation and native host acceptance remain pending.
+
 ## 0.4.5-alpha.1 — 2026-12-29
 
 - Add experimental add-vbe-form for direct insertion from adjacent FRM/FRX without a donor or an existing form.

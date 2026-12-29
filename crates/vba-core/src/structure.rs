@@ -44,7 +44,7 @@ enum Edit<'a> {
     },
 }
 
-fn checked_name(name: &str) -> Result<()> {
+pub(crate) fn checked_name(name: &str) -> Result<()> {
     // Conservative subset: portable VBA identifiers and CFB names (31 UTF-16 units).
     if name.len() > 31
         || !name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
@@ -137,7 +137,7 @@ fn ensure_available(c: &Container, p: &Project, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn encode(text: &str, cp: u16) -> Result<Vec<u8>> {
+pub(crate) fn encode(text: &str, cp: u16) -> Result<Vec<u8>> {
     let (bytes, _, errors) = encoding(cp)?.encode(text);
     if errors || decode(&bytes, cp)? != text {
         return Err(Error::format(
@@ -147,13 +147,13 @@ fn encode(text: &str, cp: u16) -> Result<Vec<u8>> {
     Ok(bytes.into_owned())
 }
 
-fn record(buf: &mut Vec<u8>, id: u16, data: &[u8]) {
+pub(crate) fn record(buf: &mut Vec<u8>, id: u16, data: &[u8]) {
     buf.extend(id.to_le_bytes());
     buf.extend((data.len() as u32).to_le_bytes());
     buf.extend(data);
 }
 
-fn unicode(name: &str) -> Vec<u8> {
+pub(crate) fn unicode(name: &str) -> Vec<u8> {
     name.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 
@@ -164,7 +164,7 @@ fn names_record(buf: &mut Vec<u8>, name: &str) {
     record(buf, 0x32, &unicode(name));
 }
 
-fn module_record(buf: &mut Vec<u8>, name: &str, kind: Kind) {
+pub(crate) fn module_record(buf: &mut Vec<u8>, name: &str, kind: Kind) {
     names_record(buf, name);
     record(buf, 0x1c, &[]);
     record(buf, 0x48, &[]);
@@ -175,7 +175,7 @@ fn module_record(buf: &mut Vec<u8>, name: &str, kind: Kind) {
     record(buf, 0x2b, &[]);
 }
 
-fn name_map(names: &[String], cp: u16) -> Result<Vec<u8>> {
+pub(crate) fn name_map(names: &[String], cp: u16) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     for name in names {
         data.extend(encode(name, cp)?);
@@ -301,7 +301,7 @@ fn attribute_line(name: &str) -> String {
     format!("Attribute VB_Name = \"{name}\"")
 }
 
-fn add_text(name: &str, source: &Path) -> Result<String> {
+pub(crate) fn add_text(name: &str, source: &Path) -> Result<String> {
     let text = rebuild::normalize(&rebuild::text_input(source)?);
     let attr = attribute_line(name);
     if text.contains('\0')

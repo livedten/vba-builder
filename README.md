@@ -2,9 +2,11 @@
 
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Status: 0.4.5-alpha.1 — experimental template-based serialization and UserForm import, pair replacement and deletion, not a VBA compiler.**
+**Status: 0.5.0-alpha.1 — experimental template-free raw VBA creation and template-based serialization, not a VBA compiler.**
 
 ## Current scope
+
+- Create a raw VBA CFB from a TOML manifest and multiple BAS/CLS files, without an existing macro; optional explicitly declared registered type-library references. See [creation guide](docs/CREATE.md).
 
 - Standalone OLE/CFB containers: structurally detectable VBA projects, including SOLIDWORKS SWP and raw vbaProject.bin.
 - Parse MS-OVBA directory metadata and declared source offsets.
@@ -24,7 +26,7 @@ An open-source Rust toolkit for inspecting, extracting and eventually rebuilding
 - Encode MS-OVBA data, invalidate version-dependent caches and verify output by reading it back.
 - Preserve all other streams, including designer data, byte-for-byte; refuse protected projects and unrecognized signature streams.
 
-The legacy flat extract command exports class, document and form code only. Manifest exports use conventional class envelopes where supported; forms and documents remain **code-only**, without importable designer definitions or FRX resources. ZIP-based Office documents, editable designer resources, automatic reference insertion and renaming of designer modules, template-free SWP generation, COM validation and GUI are not available in this alpha. A serialized SWP is not a host-validated macro. Synthetic fixtures are not usable host macros.
+The legacy flat extract command exports class, document and form code only. Manifest exports use conventional class envelopes where supported; forms and documents remain **code-only**, without importable designer definitions or FRX resources. ZIP-based Office documents, editable designer resources, automatic reference insertion into existing projects and renaming of designer modules, template-free SWP generation, COM validation and GUI are not available in this alpha. A serialized SWP is not a host-validated macro. Synthetic fixtures are not usable host macros.
 
 ## Build
 

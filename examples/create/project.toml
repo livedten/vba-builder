@@ -1,0 +1,12 @@
+schema_version = 1
+name = "ExampleProject"
+project_id = "12345678-9abc-4def-8123-456789abcdef"
+code_page = 1251
+
+[[modules]]
+name = "Main"
+kind = "standard"
+
+[[modules]]
+name = "Settings"
+kind = "class"
