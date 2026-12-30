@@ -25,6 +25,8 @@ OPERATIONS = {
     "Compare VBA projects": ("compare-projects", (("First project", "file"), ("Second project", "file"))),
     "Verify build reproducibility": ("verify-build", (("Manifest", "file"), ("Format (swp or bin)", "text"))),
     "Create native host test kit": ("make-host-kit", (("New kit folder", "newdir"),)),
+    "Create SWP differential probe": ("make-rebuild-probe", (("Project", "file"), ("New probe folder", "newdir"))),
+    "Check SWP differential probe": ("check-rebuild-probe", (("Probe folder", "dir"),)),
     "Check local test report": ("check-host-report", (("Report TOML", "file"), ("Tested artifact", "file"))),
     "List references": ("list-references", (("Project", "file"),)),
     "Copy compatible references": ("copy-references", (("Empty-reference project", "file"), ("Donor project", "file"), ("New project", "save"))),

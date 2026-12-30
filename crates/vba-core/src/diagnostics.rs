@@ -8,7 +8,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{io::Cursor, path::Path};
 
-fn sha(bytes: &[u8]) -> String {
+pub(crate) fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -87,7 +87,11 @@ impl Snapshot {
     }
 }
 
-fn snapshot_bytes(raw: &[u8], format: &str, artifact_sha256: String) -> Result<Snapshot> {
+pub(crate) fn snapshot_bytes(
+    raw: &[u8],
+    format: &str,
+    artifact_sha256: String,
+) -> Result<Snapshot> {
     let mut c = cfb::CompoundFile::open(Cursor::new(raw))?;
     let p = inspect_container(&mut c)?;
     let dir = compression::decompress(
@@ -131,7 +135,8 @@ fn snapshot_bytes(raw: &[u8], format: &str, artifact_sha256: String) -> Result<S
     for path in paths {
         let e = c.entry(&path)?;
         let stream = e.is_stream();
-        let size = e.len();
+        // Root mini-stream length is allocator state, not logical storage data.
+        let size = if stream { e.len() } else { 0 };
         let clsid = e.clsid().to_string();
         let state_bits = e.state_bits();
         let name = path
@@ -157,7 +162,7 @@ fn snapshot_bytes(raw: &[u8], format: &str, artifact_sha256: String) -> Result<S
         });
     }
     Ok(Snapshot {
-        schema_version: 1,
+        schema_version: 2,
         format: format.to_owned(),
         artifact_sha256,
         project_sha256: sha(raw),

@@ -10,11 +10,11 @@
 | 0.6 (alpha adapter implemented) | Canonical XLSM/DOCM/PPTM extract/replace; explicit registered reference add/remove, compatible donor-block copy, local Win64 registry audit and reviewed exact registered path repair; actual rebinding pending | Independent verified fixtures for each host |
 | 0.7 (diagnostics alpha) | Local TOML structural fingerprints, ordered reference records, VBA source and stream/storage comparison for standalone and embedded projects | Native binding and compiler diagnostics remain pending |
 | 0.8 (repeatability alpha) | In-memory build twice, logical CFB equality, exact binary comparison reported separately, deterministic archive envelope verification and hashes | Independent bit-reproducible executable builds and native host acceptance pending |
-| 0.9 (native GUI alpha preview) | Windows x64 Rust Win32 launcher (45 operation variants, bilingual labels, file/folder selection, DPI-responsive layout, asynchronous CLI worker), cross-platform CLI/Tk preview, verified archives | Interactive desktop workflow, multi-monitor DPI/accessibility testing, release reproducibility and actual hosts pending |
+| 0.9 (native GUI alpha preview) | Windows x64 Rust Win32 launcher (47 operation variants, bilingual labels, file/folder selection, DPI-responsive layout, asynchronous CLI worker), cross-platform CLI/Tk preview, verified archives | Interactive desktop workflow, multi-monitor DPI/accessibility testing, release reproducibility and actual hosts pending |
 | 1.0 | Stable release | Host compatibility matrix, regression tests, no known critical defects |
 
 Access and AutoCAD are research targets, not promised support.
 
-**Current blocker:** a manually observed SOLIDWORKS rejection of a cache-stripped unchanged template. Exact-copy handling is implemented for no-change code and complete form-pair workflows; PROJECTCOOKIE and MODULECOOKIE are normalized on actual writes; changed-source serialization, actual VBE form import and host runtime tests are still required.
+**Current blocker:** a manually observed SOLIDWORKS rejection of a cache-stripped unchanged template. Exact-copy handling is implemented for no-change code and complete form-pair workflows; PROJECTCOOKIE and MODULECOOKIE are normalized on actual writes; a local four-variant differential SWP probe is available to isolate failure stages. Changed-source serialization, actual VBE form import and host runtime tests are still required.
 
 See [native host compatibility and acceptance](COMPATIBILITY.md). Local acceptance kit and fingerprint-checked report templates are available. No host release gate has been passed.

@@ -1975,6 +1975,89 @@ fn host_kit_creates_reviewable_sources_and_all_reports() {
     assert_eq!(fs::read(&artifact).unwrap(), before);
 }
 
+#[test]
+fn differential_probe_checks_controls_and_manual_hash_bound_evidence() {
+    use vba_core::{diagnostics, rebuild_probe};
+    let temp = Temp::new();
+    let input = temp.0.join("original.swp");
+    fixture(&input, 0, false);
+    let original = fs::read(&input).unwrap();
+    let output = temp.0.join("probe");
+    rebuild_probe::make(&input, &output).unwrap();
+    assert_eq!(
+        fs::read(output.join("01-exact-copy.swp")).unwrap(),
+        original
+    );
+    let a = diagnostics::inspect(&input).unwrap();
+    let b = diagnostics::inspect(&output.join("02-identical-streams.swp")).unwrap();
+    assert!(a.compare(&b).logical_equal);
+    let reset = output.join("03-reset-caches.swp");
+    assert!(
+        a.compare(&diagnostics::inspect(&reset).unwrap())
+            .modules_equal
+    );
+    assert!(
+        inspect(&reset)
+            .unwrap()
+            .directory
+            .modules
+            .iter()
+            .all(|m| m.offset == 0)
+    );
+    let changed = output.join("04-comment-edit.swp");
+    let source = inspect(&changed).unwrap();
+    assert!(
+        source.sources[0]
+            .text
+            .contains("differential test (comment only)")
+    );
+    assert_eq!(fs::read(&input).unwrap(), original);
+    assert!(rebuild_probe::make(&input, &output).is_err());
+    let report = output.join("probe.toml");
+    let initial = fs::read_to_string(&report).unwrap();
+    let r = rebuild_probe::check(&output).unwrap();
+    assert!(!r.all_open_and_compile_pass);
+    assert_eq!(r.open_pass, 0);
+    let mut value: toml::Value = toml::from_str(&initial).unwrap();
+    value["host_version"] = "Synthetic host".into();
+    let cases = value["cases"].as_array_mut().unwrap();
+    for case in cases.iter_mut().take(2) {
+        case["open"] = "pass".into();
+        case["compile"] = "pass".into();
+        case["evidence"] = "Synthetic test".into();
+    }
+    cases[2]["open"] = "fail".into();
+    cases[2]["evidence"] = "Synthetic failure".into();
+    fs::write(&report, toml::to_string_pretty(&value).unwrap()).unwrap();
+    let r = rebuild_probe::check(&output).unwrap();
+    assert_eq!(r.first_open_failure, Some("03-reset-caches.swp"));
+    assert_eq!(r.open_pass, 2);
+    assert!(!r.all_open_and_compile_pass);
+    let cases = value["cases"].as_array_mut().unwrap();
+    cases[2]["compile"] = "pass".into();
+    fs::write(&report, toml::to_string_pretty(&value).unwrap()).unwrap();
+    assert!(rebuild_probe::check(&output).is_err());
+    let cases = value["cases"].as_array_mut().unwrap();
+    for case in cases.iter_mut() {
+        case["open"] = "pass".into();
+        case["compile"] = "pass".into();
+        case["evidence"] = "Synthetic test".into();
+    }
+    fs::write(&report, toml::to_string_pretty(&value).unwrap()).unwrap();
+    assert!(
+        rebuild_probe::check(&output)
+            .unwrap()
+            .all_open_and_compile_pass
+    );
+    fs::write(&changed, b"tampered").unwrap();
+    assert!(rebuild_probe::check(&output).is_err());
+    let locked = temp.0.join("locked.swp");
+    fixture(&locked, 4, false);
+    let rejected = temp.0.join("rejected");
+    assert!(rebuild_probe::make(&locked, &rejected).is_err());
+    assert!(!rejected.exists());
+}
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
 fn windows_reference_audit_reads_registry_without_writing() {

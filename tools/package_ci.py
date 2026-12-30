@@ -90,6 +90,7 @@ def package() -> None:
         "CREATE.md": ((ROOT / "docs/CREATE.md").read_bytes(), 0o644),
         "PROJECT.md": ((ROOT / "docs/PROJECT.md").read_bytes(), 0o644),
         "FORMS.md": ((ROOT / "docs/FORMS.md").read_bytes(), 0o644),
+        "REBUILD_PROBE.md": ((ROOT / "docs/REBUILD_PROBE.md").read_bytes(), 0o644),
         "HOST_TEST.md": ((ROOT / "docs/HOST_TEST.md").read_bytes(), 0o644),
         "COMPATIBILITY.md": ((ROOT / "docs/COMPATIBILITY.md").read_bytes(), 0o644),
         "BUILD-INFO.txt": (

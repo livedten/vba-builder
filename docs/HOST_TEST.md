@@ -71,3 +71,5 @@ or publish any report. The CLI never sends data to GitHub. Retain reports
 locally; share only reviewed evidence without personal paths or private code.
 A complete basic report is not a complete host release gate: forms, other
 supported operations and regression coverage remain separate requirements.
+
+For investigating rejection of a known-good template after rebuilding, use the separate [differential four-variant SWP probe](REBUILD_PROBE.md). It is not a full native acceptance test.

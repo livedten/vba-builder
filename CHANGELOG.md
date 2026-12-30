@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.4-alpha.1 — 2026-12-30
+
+- Add a local SWP differential probe with exact-copy, identical-stream rewrite, cache-reset/no-code-change and comment-edited controls. Verify all logical invariants before output creation and keep original/private files unchanged.
+- Add hash-bound manual open/compile report validation and earliest ordered failure reporting. A byte-identical CFB control is explicitly flagged as non-distinct; no execution or host automation is attempted.
+- Fix logical CFB diagnostics (schema 2): storage lengths are allocation data, not stream content; normalize them to zero.
+- Expose the probe in both GUI launchers and package the test instructions. Native host acceptance remains pending.
+
 ## 0.9.3-alpha.1 — 2026-12-30
 
 - Add a full template project export with native-style FRM/FRX pairs for every supported UserForm (manifest schema 2). Standard and class sources remain UTF-8; FRM uses the original project code page. Schema 1 code-only exports remain supported.

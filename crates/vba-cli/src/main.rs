@@ -3,7 +3,7 @@ use std::{env, path::Path, process::ExitCode};
 
 fn help() {
     println!(
-        "VBA Builder {}\n\nUSAGE:\n  vba-builder create-project <manifest.toml> <new.bin>\n  vba-builder create-swp <manifest.toml> <new.swp>\n  vba-builder office-inspect <file.xlsm|docm|pptm>\n  vba-builder office-extract <file> <new.bin>\n  vba-builder office-replace <file> <module> <source> <new-file>\n  vba-builder list-references <file>\n  vba-builder audit-references <file>\n  vba-builder diagnose <file> <new-report.toml>\n  vba-builder compare-projects <first-file> <second-file>\n  vba-builder verify-build <manifest.toml> <swp|bin>\n  vba-builder plan-reference-paths <project.swp|bin> <new-plan.toml>\n  vba-builder apply-reference-paths <project.swp|bin> <plan.toml> <new-output>\n  vba-builder make-host-kit <new-directory>\n  vba-builder check-host-report <report.toml> <tested-artifact>\n  vba-builder add-reference <template> <reference.toml> <new-output>\n  vba-builder remove-reference <template> <name> <new-output>\n  vba-builder copy-references <template> <donor> <new-output>\n  vba-builder batch-validate <directory>\n  vba-builder batch-create-swp <projects-directory> <new-output-directory>\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder remove-form <template> <name> <new-output>\n  vba-builder add-form <template> <donor> <name> <new-output>\n  vba-builder add-vbe-form <template> <form.frm> <form.frx> <code-page> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n  vba-builder export-project <template> <new-directory>\n  vba-builder export-project-full <template> <new-directory>\n  vba-builder build-project <template> <project-directory> <new-output>\n  vba-builder export-class <template> <name> <new.cls> [--native]\n  vba-builder add-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder replace-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder export-form <template> <name> <new-directory>\n  vba-builder verify-form <template> <name> <snapshot-directory>\n  vba-builder export-vbe-form <template> <name> <new-directory>\n  vba-builder verify-vbe-form <form.frm> <form.frx> <code-page>\n  vba-builder extract-vbe-form-code <form.frm> <form.frx> <code-page> <new-code-file>\n  vba-builder replace-vbe-form <template> <name> <form.frm> <form.frx> <new-output>\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
+        "VBA Builder {}\n\nUSAGE:\n  vba-builder create-project <manifest.toml> <new.bin>\n  vba-builder create-swp <manifest.toml> <new.swp>\n  vba-builder office-inspect <file.xlsm|docm|pptm>\n  vba-builder office-extract <file> <new.bin>\n  vba-builder office-replace <file> <module> <source> <new-file>\n  vba-builder list-references <file>\n  vba-builder audit-references <file>\n  vba-builder diagnose <file> <new-report.toml>\n  vba-builder compare-projects <first-file> <second-file>\n  vba-builder verify-build <manifest.toml> <swp|bin>\n  vba-builder plan-reference-paths <project.swp|bin> <new-plan.toml>\n  vba-builder apply-reference-paths <project.swp|bin> <plan.toml> <new-output>\n  vba-builder make-host-kit <new-directory>\n  vba-builder make-rebuild-probe <template.swp> <new-directory>\n  vba-builder check-rebuild-probe <probe-directory>\n  vba-builder check-host-report <report.toml> <tested-artifact>\n  vba-builder add-reference <template> <reference.toml> <new-output>\n  vba-builder remove-reference <template> <name> <new-output>\n  vba-builder copy-references <template> <donor> <new-output>\n  vba-builder batch-validate <directory>\n  vba-builder batch-create-swp <projects-directory> <new-output-directory>\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder remove-form <template> <name> <new-output>\n  vba-builder add-form <template> <donor> <name> <new-output>\n  vba-builder add-vbe-form <template> <form.frm> <form.frx> <code-page> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n  vba-builder export-project <template> <new-directory>\n  vba-builder export-project-full <template> <new-directory>\n  vba-builder build-project <template> <project-directory> <new-output>\n  vba-builder export-class <template> <name> <new.cls> [--native]\n  vba-builder add-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder replace-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder export-form <template> <name> <new-directory>\n  vba-builder verify-form <template> <name> <snapshot-directory>\n  vba-builder export-vbe-form <template> <name> <new-directory>\n  vba-builder verify-vbe-form <form.frm> <form.frx> <code-page>\n  vba-builder extract-vbe-form-code <form.frm> <form.frx> <code-page> <new-code-file>\n  vba-builder replace-vbe-form <template> <name> <form.frm> <form.frx> <new-output>\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -118,6 +118,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!(
                 "Created experimental host test kit; BuilderProbe.swp SHA-256: {sha}. Follow HOST_TEST.md. No host launched."
             );
+        }
+        ("make-rebuild-probe", 3) => {
+            vba_core::rebuild_probe::make(Path::new(&args[1]), Path::new(&args[2]))?;
+            println!(
+                "Created four local SWP controls and probe.toml. See PROBE.md; no VBA host launched."
+            );
+        }
+        ("check-rebuild-probe", 2) => {
+            let r = vba_core::rebuild_probe::check(Path::new(&args[1]))?;
+            println!(
+                "Four artifact fingerprints verified; CFB control physically distinct: {}.",
+                r.cfb_control_distinct
+            );
+            println!(
+                "Manually reported: {} open passes, {} compile passes. First ordered open failure: {}; first ordered compile failure: {}.",
+                r.open_pass,
+                r.compile_pass,
+                r.first_open_failure.unwrap_or("none established"),
+                r.first_compile_failure.unwrap_or("none established")
+            );
+            println!("Manual observations only; no independent host validation or execution.");
+            if !r.all_open_and_compile_pass {
+                return Err("differential probe incomplete or failed".into());
+            }
         }
         ("check-host-report", 3) => {
             let r = vba_core::hostkit::check_report(Path::new(&args[1]), Path::new(&args[2]))?;

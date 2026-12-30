@@ -10,6 +10,7 @@ pub mod hostkit;
 pub mod manifest;
 pub mod office;
 pub mod rebuild;
+pub mod rebuild_probe;
 pub mod reference_audit;
 pub mod reference_repair;
 pub mod references;

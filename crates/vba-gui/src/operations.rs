@@ -213,6 +213,18 @@ pub const OPERATIONS: &[Operation] = &[
         )]
     ),
     op!(
+        "Create SWP differential probe",
+        "Создать комплект диагностики SWP",
+        "make-rebuild-probe",
+        [TEMPLATE, NEW_DIR]
+    ),
+    op!(
+        "Check SWP differential probe",
+        "Проверить комплект диагностики SWP",
+        "check-rebuild-probe",
+        [DIR]
+    ),
+    op!(
         "Check host test report",
         "Проверить отчёт испытаний",
         "check-host-report",
