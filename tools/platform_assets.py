@@ -1,32 +1,16 @@
-"""Deterministic platform assets from the original 64-pixel text master."""
+"""Deterministic platform assets from checked-in Focus PNG assets."""
 from pathlib import Path
 import plistlib
 import struct
-import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-PALETTE = {".": b"\x00\x00\x00\x00", "B": bytes((25, 92, 198, 255)), "W": b"\xff" * 4}
 SIZES = (16, 32, 48, 64, 128, 256, 512, 1024)
 
 
-def rgba(size: int) -> bytes:
+def png(size: int) -> bytes:
     if size not in SIZES:
         raise ValueError("unsupported icon size")
-    rows = (ROOT / "assets/icon.txt").read_text(encoding="ascii").splitlines()
-    if len(rows) != 64 or any(len(row) != 64 or set(row) - PALETTE.keys() for row in rows):
-        raise ValueError("invalid icon master")
-    return b"".join(PALETTE[rows[y * 64 // size][x * 64 // size]] for y in range(size) for x in range(size))
-
-
-def chunk(tag: bytes, data: bytes) -> bytes:
-    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
-
-
-def png(size: int) -> bytes:
-    pixels = rgba(size)
-    rows = b"".join(b"\0" + pixels[y * size * 4:(y + 1) * size * 4] for y in range(size))
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+    return (ROOT / f"assets/icons/focus-{size}.png").read_bytes()
 
 
 def icns() -> bytes:

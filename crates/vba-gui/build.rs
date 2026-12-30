@@ -1,4 +1,4 @@
-//! Build an MSVC icon resource directly from the original text pixel master.
+//! Build an MSVC icon resource directly from the original Focus PNG assets.
 //! No RC executable or new build dependency is required.
 #[path = "src/icon_asset.rs"]
 mod icon_asset;
@@ -81,7 +81,7 @@ fn make_res() -> Vec<u8> {
     output
 }
 fn main() {
-    println!("cargo:rerun-if-changed=../../assets/icon.txt");
+    println!("cargo:rerun-if-changed=../../assets/icons");
     println!("cargo:rerun-if-changed=src/icon_asset.rs");
     let target = std::env::var("TARGET").expect("Cargo TARGET");
     if target.ends_with("windows-msvc") {

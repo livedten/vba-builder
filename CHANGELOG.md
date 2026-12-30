@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.6-alpha.2 — 2026-12-31
+
+- Adopt the graphite-and-blue Focus Design icon as the primary project identity across GUI, PE resources, Linux desktop, macOS bundle and README.
+- Use native-resolution RGBA PNG artwork and verify the icon containers. Core VBA behavior is unchanged.
+
 ## 0.9.6-alpha.1 — 2026-12-30
 
 - Share a single original icon master across Focus, Windows MSVC embedded PE icon resources, macOS ICNS and Linux desktop PNG. Classic Win32 smoke checks the embedded resource.

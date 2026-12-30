@@ -1,8 +1,10 @@
 # VBA Builder
 
+<img src="assets/icons/focus-128.png" alt="VBA Builder Focus logo" width="96">
+
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Status: 0.9.6-alpha.1 — experimental SWP creation, Office package adapter, references, local diagnostics, repeatability checks and cross-platform Focus GUI preview; not a VBA compiler.**
+**Status: 0.9.6-alpha.2 — experimental SWP creation, Office package adapter, references, local diagnostics, repeatability checks and cross-platform Focus GUI preview; not a VBA compiler.**
 
 ## Current scope
 

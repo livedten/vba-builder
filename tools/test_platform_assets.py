@@ -1,4 +1,4 @@
-"""Check pixel master, platform icon containers, bundle paths and binary modes."""
+"""Check Focus PNG assets, platform icon containers, bundle paths and binary modes."""
 import io
 import plistlib
 import struct
@@ -6,7 +6,7 @@ import tarfile
 import unittest
 import zlib
 from package_ci import archive_bytes
-from platform_assets import icns, linux_assets, mac_bundle, png, rgba
+from platform_assets import icns, linux_assets, mac_bundle, png
 
 
 class PlatformAssetsTests(unittest.TestCase):
@@ -22,13 +22,15 @@ class PlatformAssetsTests(unittest.TestCase):
                     self.assertEqual(zlib.crc32(tag+body), struct.unpack_from(">I", data, pos+8+n)[0])
                     if tag == b"IHDR":
                         self.assertEqual(struct.unpack_from(">II", body), (size, size))
+                        self.assertEqual(body[8:10], bytes((8, 6)))
                     if tag == b"IDAT":
                         compressed += body
                     pos += n + 12
                 self.assertEqual(pos, len(data))
                 raw = zlib.decompress(compressed)
                 stride = size*4+1
-                self.assertEqual(b"".join(raw[y*stride+1:(y+1)*stride] for y in range(size)), rgba(size))
+                self.assertEqual(len(raw), stride * size)
+                self.assertTrue(all(raw[y * stride] <= 4 for y in range(size)))
 
     def test_icns_sizes_and_determinism(self):
         data = icns()
