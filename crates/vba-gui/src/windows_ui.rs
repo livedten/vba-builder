@@ -660,7 +660,7 @@ pub fn run(smoke: bool, requested: Option<Language>, manifest: Option<&OsStr>) -
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: instance,
-            hIcon: null_mut(),
+            hIcon: LoadIconW(instance, std::ptr::without_provenance(1)),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             hbrBackground: (COLOR_WINDOW as usize + 1) as _,
             lpszMenuName: null(),
@@ -697,7 +697,9 @@ pub fn run(smoke: bool, requested: Option<Language>, manifest: Option<&OsStr>) -
         // Exercise actual Win32 control creation on CI without opening a
         // visible desktop window, running the CLI or touching user files.
         if smoke {
-            let mut ok = !control(window, SELECT).is_null()
+            let mut ok = (!cfg!(target_env = "msvc")
+                || !LoadIconW(instance, std::ptr::without_provenance(1)).is_null())
+                && !control(window, SELECT).is_null()
                 && !control(window, RUN).is_null()
                 && !control(window, LOG).is_null()
                 && selection(window) == Some(0);

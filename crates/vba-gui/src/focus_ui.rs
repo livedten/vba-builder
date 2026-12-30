@@ -658,25 +658,8 @@ fn configure_style(ctx: &egui::Context) {
     });
 }
 fn icon() -> egui::IconData {
-    let mut rgba = Vec::with_capacity(64 * 64 * 4);
-    for y in 0i32..64 {
-        for x in 0i32..64 {
-            let dx = (x - 31).abs().saturating_sub(23).max(0);
-            let dy = (y - 31).abs().saturating_sub(23).max(0);
-            let inside = dx * dx + dy * dy <= 64;
-            let v = ((y - 18 - 2 * (x - 13)).abs() < 5 && (13..=31).contains(&x))
-                || ((y - 18 - 2 * (49 - x)).abs() < 5 && (31..=49).contains(&x));
-            rgba.extend(if !inside {
-                [0, 0, 0, 0]
-            } else if v {
-                [255, 255, 255, 255]
-            } else {
-                [25, 92, 198, 255]
-            });
-        }
-    }
     egui::IconData {
-        rgba,
+        rgba: crate::icon_asset::rgba(64),
         width: 64,
         height: 64,
     }
@@ -732,6 +715,25 @@ pub fn smoke(manifest: Option<&OsStr>) -> bool {
                     return false;
                 }
             }
+        }
+    }
+    for (scale, logical) in [
+        (1.0, egui::vec2(1920., 1080.)),
+        (1.5, egui::vec2(1706., 960.)),
+        (2.0, egui::vec2(1920., 1080.)),
+    ] {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, logical)),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .expect("root viewport")
+            .native_pixels_per_point = Some(scale);
+        let output = ctx.run(input, |ctx| f.show(ctx));
+        if output.shapes.is_empty() || (ctx.pixels_per_point() - scale).abs() > 0.01 {
+            return false;
         }
     }
     if let Some(m) = manifest {

@@ -11,6 +11,7 @@ import tarfile
 import tomllib
 import zipfile
 from collect_notices import notices
+from platform_assets import linux_assets, mac_bundle
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -103,6 +104,22 @@ def package() -> None:
     }
     files[gui_name] = (gui, 0o755)
     files["FOCUS.md"] = ((ROOT / "docs/FOCUS.md").read_bytes(), 0o644)
+    if "apple-darwin" in target:
+        bundle = mac_bundle(version, binary, gui, files)
+        files.update(bundle)
+        # Execute the actual bundled GUI headlessly; the sibling CLI must be discovered inside the app.
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp:
+            for path, (data, mode) in bundle.items():
+                output = Path(temp) / path
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(data)
+                output.chmod(mode)
+            app = Path(temp) / "VBA Builder.app/Contents"
+            subprocess.check_call(["plutil", "-lint", str(app / "Info.plist")])
+            subprocess.check_call([str(app / "MacOS/vba-builder-gui"), "--smoke-focus", "--smoke-manifest", str(ROOT / "examples/create/project.toml")])
+    elif "linux" in target:
+        files.update(linux_assets())
     DIST.mkdir(exist_ok=True)
     (DIST / "THIRD_PARTY_NOTICES.txt").write_bytes(files["THIRD_PARTY_NOTICES.txt"][0])
     suffix = "zip" if windows else "tar.gz"

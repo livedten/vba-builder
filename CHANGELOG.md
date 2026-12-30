@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.6-alpha.1 — 2026-12-30
+
+- Share a single original icon master across Focus, Windows MSVC embedded PE icon resources, macOS ICNS and Linux desktop PNG. Classic Win32 smoke checks the embedded resource.
+- Include a portable macOS .app with adjacent CLI, Info.plist and license notices; verify bundled headless invocation on macOS. No Developer ID signing or notarization. Add Linux desktop launcher assets.
+- Add deterministic icon/container/archive tests and DPI simulation; native host compatibility remains pending.
+
 ## 0.9.5-alpha.1 — 2026-12-30
 
 - Add cross-platform Rust/egui Focus GUI: categories, search, separate source-only creation and template rebuilding, light/dark/system themes, bilingual UI, local input path history, copyable status log, and original window icon.
