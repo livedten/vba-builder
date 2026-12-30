@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.5-alpha.1 — 2026-12-30
+
+- Add cross-platform Rust/egui Focus GUI: categories, search, separate source-only creation and template rebuilding, light/dark/system themes, bilingual UI, local input path history, copyable status log, and original window icon.
+- Keep the existing Win32 GUI using `--classic` on Windows x64. Both launchers use the adjacent CLI with literal arguments and never execute VBA.
+- Package the Focus GUI and target-specific crate notices on Windows, Linux and macOS; add headless UI and Linux native-window smoke checks. Native VBA-host acceptance remains pending.
+
 ## 0.9.4-alpha.1 — 2026-12-30
 
 - Add a local SWP differential probe with exact-copy, identical-stream rewrite, cache-reset/no-code-change and comment-edited controls. Verify all logical invariants before output creation and keep original/private files unchanged.

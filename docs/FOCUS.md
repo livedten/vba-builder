@@ -1,0 +1,10 @@
+# Focus Design (experimental)
+
+Start `vba-builder-gui.exe --ru` on Windows or `./vba-builder-gui --ru` on Linux/macOS, next to the corresponding CLI executable. Use `--en` for English. On Windows x64 `--classic` retains the Win32 launcher. The GUI is a native Rust/egui frontend, without Python or a browser. Linux requires a functioning desktop, graphics drivers/OpenGL and file-chooser portal; if a chooser is unavailable, enter paths manually. macOS CI packages a native executable, not a signed/notarized .app bundle.
+
+- **Create SWP from scratch**: select `vba-project.toml` and a new SWP output. The manifest declares existing sources; no SWP template is required. Source-only UserForm creation remains experimental/limited; consult [CREATE.md](CREATE.md).
+- **Rebuild existing project**: select a known template, exported source folder and a different, new destination. The input file is preserved. Native host acceptance remains pending.
+- Search across all 47 operation variants by Russian, English or CLI command. Select categories, theme and language; review the log and copy it if needed. The success marker refers to CLI exit status, not VBA compilation or native compatibility.
+- Input paths are stored locally in `focus.toml` under `%LOCALAPPDATA%/vba-builder`, `~/Library/Application Support/vba-builder` or `$XDG_CONFIG_HOME/vba-builder` (default `~/.config/vba-builder`). Turn off path history or use Forget saved paths to clear it. New output paths and free-text values are not persisted. No telemetry or remote source transfer is implemented. Do not share settings files containing personal paths.
+- Existing files cannot be overwritten by the CLI. The GUI never launches a host or executes VBA. File pickers are local and coordinates scale with the platform DPI.
+- `--smoke-focus` exercises the UI layout and operation catalogue in both languages and themes without a desktop; `--smoke-window` creates and closes a real window. Neither demonstrates functional VBA-host compatibility.

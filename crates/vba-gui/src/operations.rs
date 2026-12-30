@@ -403,12 +403,17 @@ pub fn args(index: usize, values: &[OsString]) -> Result<Vec<OsString>, &'static
     }
     Ok(result)
 }
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 pub fn scale(n: i32, dpi: u32) -> i32 {
     (i64::from(n) * i64::from(dpi.clamp(48, 768)) / 96) as i32
 }
 pub fn sibling_cli(gui: &Path) -> Result<std::path::PathBuf, &'static str> {
     let folder = gui.parent().ok_or("GUI installation directory missing.")?;
-    Ok(folder.join("vba-builder.exe"))
+    Ok(folder.join(if cfg!(windows) {
+        "vba-builder.exe"
+    } else {
+        "vba-builder"
+    }))
 }
 
 /// Existing folder selection never creates an output directory.
@@ -475,7 +480,11 @@ mod tests {
         assert!(args(usize::MAX, &[]).is_err());
         assert_eq!(
             sibling_cli(Path::new("folder/gui.exe")).unwrap(),
-            Path::new("folder/vba-builder.exe")
+            Path::new(if cfg!(windows) {
+                "folder/vba-builder.exe"
+            } else {
+                "folder/vba-builder"
+            })
         );
     }
     #[test]

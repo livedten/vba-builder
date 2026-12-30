@@ -14,6 +14,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb libgl1-mesa-dri libxkbcommon0
       - run: cargo fmt --all -- --check
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -22,6 +24,18 @@ jobs:
         run: |
           $gui = Start-Process -FilePath target/release/vba-builder-gui.exe -ArgumentList '--smoke-ui','--smoke-manifest','examples/create/project.toml' -PassThru -Wait
           if ($gui.ExitCode -ne 0) { throw "Native GUI control creation failed: $($gui.ExitCode)" }
+      - if: runner.os != 'Windows'
+        run: target/release/vba-builder-gui --smoke-focus --smoke-manifest examples/create/project.toml
+      - if: runner.os == 'Windows'
+        run: |
+          $gui = Start-Process -FilePath target/release/vba-builder-gui.exe -ArgumentList '--smoke-focus','--smoke-manifest','examples/create/project.toml' -PassThru -Wait
+          if ($gui.ExitCode -ne 0) { throw "Focus UI smoke failed: $($gui.ExitCode)" }
+      - if: runner.os == 'Linux'
+        run: timeout 60s xvfb-run -a target/release/vba-builder-gui --smoke-window
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tools/package_ci.py
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
@@ -30,12 +44,8 @@ jobs:
             target/release/vba-builder.exe
             target/release/vba-builder-gui.exe
             LICENSE
-            THIRD_PARTY_NOTICES.txt
+            dist/THIRD_PARTY_NOTICES.txt
           if-no-files-found: error
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python tools/package_ci.py
       - uses: actions/upload-artifact@v4
         with:
           name: vba-builder-${{ matrix.os }}-package

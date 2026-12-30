@@ -10,6 +10,7 @@ import sys
 import tarfile
 import tomllib
 import zipfile
+from collect_notices import notices
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,18 +68,16 @@ def package() -> None:
     # Independent in-memory reconstructions of the public example, both formats.
     for fmt in ("swp", "bin"):
         subprocess.check_call([str(executable), "verify-build", str(ROOT / "examples/create/project.toml"), fmt], cwd=ROOT)
-    gui = None
-    if target == "x86_64-pc-windows-msvc":
-        gui = (ROOT / "target/release/vba-builder-gui.exe").read_bytes()
+    gui_name = "vba-builder-gui.exe" if windows else "vba-builder-gui"
+    gui = (ROOT / "target/release" / gui_name).read_bytes()
     binary_hashes = f"Binary SHA-256: {sha(binary)}\n"
-    if gui is not None:
-        binary_hashes += f"GUI SHA-256: {sha(gui)}\n"
+    binary_hashes += f"GUI SHA-256: {sha(gui)}\n"
     commit = os.environ.get("GITHUB_SHA") or command("git", "rev-parse", "HEAD")
     files = {
         name: (binary, 0o755),
         "LICENSE": ((ROOT / "LICENSE").read_bytes(), 0o644),
         "THIRD_PARTY_NOTICES.txt": (
-            (ROOT / "THIRD_PARTY_NOTICES.txt").read_bytes(),
+            notices(target),
             0o644,
         ),
         "README.md": ((ROOT / "README.md").read_bytes(), 0o644),
@@ -102,9 +101,10 @@ def package() -> None:
             0o644,
         ),
     }
-    if gui is not None:
-        files["vba-builder-gui.exe"] = (gui, 0o755)
+    files[gui_name] = (gui, 0o755)
+    files["FOCUS.md"] = ((ROOT / "docs/FOCUS.md").read_bytes(), 0o644)
     DIST.mkdir(exist_ok=True)
+    (DIST / "THIRD_PARTY_NOTICES.txt").write_bytes(files["THIRD_PARTY_NOTICES.txt"][0])
     suffix = "zip" if windows else "tar.gz"
     archive = DIST / f"vba-builder-{version}-{target}.{suffix}"
     payload = archive_bytes(files, windows)

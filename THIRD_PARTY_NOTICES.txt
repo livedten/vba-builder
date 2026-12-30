@@ -1,3 +1,5 @@
+Baseline CLI and classic GUI notices. Focus-enabled CI archives contain target-specific additional notices collected from locked crates by tools/collect_notices.py.
+
 Third-party notices for the locked Windows/Linux/macOS native build.
 The listed crates retain their own licenses.
 

@@ -151,7 +151,9 @@ not proof that the file exists or can be bound. Test the result in VBE. Only
 standalone .swp and raw .bin are supported; Office package repair is not yet supported.
 
 
-## Native Rust GUI (Windows x64 preview)
+## Native Rust GUI (classic Windows x64 preview)
+
+The default launcher is now [Focus](FOCUS.md) on Windows/Linux/macOS. Add `--classic` to the Windows x64 GUI command below to use this older interface.
 
 Extract the Windows CI package and run `vba-builder-gui.exe`. Keep
 `vba-builder.exe` beside it. No Python installation is needed.
