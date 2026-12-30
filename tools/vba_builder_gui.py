@@ -13,6 +13,7 @@ OPERATIONS = {
     "Create raw VBA": ("create-project", (("Manifest", "file"), ("New .bin", "save"))),
     "Create SWP (experimental)": ("create-swp", (("Manifest", "file"), ("New .swp", "save"))),
     "Export source project": ("export-project", (("Project", "file"), ("New source folder", "newdir"))),
+    "Export project with FRM / FRX": ("export-project-full", (("Project", "file"), ("New source folder", "newdir"))),
     "Rebuild from source project": ("build-project", (("Template", "file"), ("Source folder", "dir"), ("New output", "save"))),
     "Inspect Office": ("office-inspect", (("Office file", "file"),)),
     "Extract Office VBA": ("office-extract", (("Office file", "file"), ("New .bin", "save"))),

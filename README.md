@@ -2,7 +2,7 @@
 
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Status: 0.9.2-alpha.1 — experimental SWP creation, Office package adapter, references, local diagnostics, repeatability checks and native Windows GUI preview; not a VBA compiler.**
+**Status: 0.9.3-alpha.1 — experimental SWP creation, Office package adapter, references, local diagnostics, repeatability checks and native Windows GUI preview; not a VBA compiler.**
 
 ## Current scope
 
@@ -74,7 +74,13 @@ vba-builder add-form no-dialog.swp example.swp Dialog with-dialog.swp
 vba-builder add-vbe-form no-dialog.swp Dialog.frm Dialog.frx 1251 from-pair.swp
 ```
 
-On Windows use `target/release/vba-builder.exe` or the adjacent `vba-builder-gui.exe` native Win32 preview after compilation. The GUI exposes all 41 CLI verbs (44 operation variants), English/Russian labels, native path pickers and resizable DPI-aware layout; it runs the CLI without a shell and requires no Python. See [workflows](docs/WORKFLOWS.md). The export path and rebuilt output must not exist. Keep the template and all exported source files. The build command does not infer module identity changes from filenames; use the dedicated structural commands and re-extract after changing the module set. Source files carry numeric prefixes for collision-safe filenames; their internal VBA names are unchanged. The builder converts UTF-8 back into the original project code page without lossy replacement. UTF-8 text may require conversion before manual import into legacy VBE. Validation checks readability, not VBA syntax, runtime behavior, digital signatures, or host compatibility.
+For a full template-bound project export, including all supported UserForms, use
+`export-project-full Original.swp FullProject`. It includes adjacent native-style
+FRM/FRX pairs, BAS/CLS sources and a v2 manifest. Use the same `build-project`
+command for either export format. FRM uses the original code page; BAS/CLS use
+UTF-8. See [manifest format](docs/PROJECT.md).
+
+On Windows use `target/release/vba-builder.exe` or the adjacent `vba-builder-gui.exe` native Win32 preview after compilation. The GUI exposes all 42 CLI verbs (45 operation variants), English/Russian labels, native path pickers and resizable DPI-aware layout; it runs the CLI without a shell and requires no Python. See [workflows](docs/WORKFLOWS.md). The export path and rebuilt output must not exist. Keep the template and all exported source files. The build command does not infer module identity changes from filenames; use the dedicated structural commands and re-extract after changing the module set. Source files carry numeric prefixes for collision-safe filenames; their internal VBA names are unchanged. The builder converts UTF-8 back into the original project code page without lossy replacement. UTF-8 text may require conversion before manual import into legacy VBE. Validation checks readability, not VBA syntax, runtime behavior, digital signatures, or host compatibility.
 
 For limitations, cache handling, and a manual SOLIDWORKS test procedure, see [template rebuilding](docs/REBUILD.md).
 

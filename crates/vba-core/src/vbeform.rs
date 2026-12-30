@@ -29,7 +29,7 @@ struct Frame {
     code: String,
 }
 
-fn identifier(name: &str) -> bool {
+pub(crate) fn identifier(name: &str) -> bool {
     !name.is_empty()
         && name.encode_utf16().count() <= 31
         && name.chars().next().is_some_and(char::is_alphabetic)
@@ -397,6 +397,15 @@ fn restore_template_attributes(old: &str, incoming: &str) -> Result<String> {
 /// Produce an experimental native-style pair, in the template's original code page.
 pub fn export(template: &Path, name: &str, out: &Path) -> Result<()> {
     let s = forms::snapshot(template, name)?;
+    let (frm, frx) = render_pair(&s)?;
+    let name = &s.designer.module;
+    fs::create_dir(out)?;
+    rebuild::write_output(&out.join(format!("{name}.frx")), &frx)?;
+    rebuild::write_output(&out.join(format!("{name}.frm")), &frm)?;
+    Ok(())
+}
+
+pub(crate) fn render_pair(s: &forms::Snapshot) -> Result<(Vec<u8>, Vec<u8>)> {
     let entry = s
         .designer
         .entries
@@ -441,12 +450,9 @@ pub fn export(template: &Path, name: &str, out: &Path) -> Result<()> {
     text.push_str("End\r\n");
     text.push_str(&external_code(&s.code));
     let bytes = classfile::encoded(&text, s.designer.code_page)?;
-    let frx = wrap(&s, &frame)?;
+    let frx = wrap(s, &frame)?;
     pair(&decode(&bytes, s.designer.code_page)?, &frx, &filename)?;
-    fs::create_dir(out)?;
-    rebuild::write_output(&out.join(filename), &frx)?;
-    rebuild::write_output(&out.join(format!("{}.frm", frame.name)), &bytes)?;
-    Ok(())
+    Ok((bytes, frx))
 }
 
 /// Verify and extract UTF-8 VBA code from an explicitly supplied native VBE pair.
@@ -571,12 +577,39 @@ pub fn replace(
     let mut matches = project.sources.iter().enumerate().filter(|(_, s)| {
         s.kind == crate::Kind::Form && s.name.to_lowercase() == name.to_lowercase()
     });
-    let (index, module) = matches
+    let (index, _) = matches
         .next()
         .ok_or_else(|| Error::format("UserForm not found"))?;
     if matches.next().is_some() {
         return Err(Error::format("ambiguous UserForm identity"));
     }
+    let (replacement, edits) = prepare_replacement(&mut source, &project, index, frm, frx)?;
+    drop(source);
+    let replacements = |_: &crate::Project| Ok(BTreeMap::from([(index, replacement)]));
+    let (rebuilt, _) = if edits.is_empty() {
+        rebuild::serialize_source_bytes(original, replacements)?
+    } else {
+        rebuild::serialize_bytes(original, replacements)?
+    };
+    let output_bytes = apply_resource_edits(rebuilt, &edits)?;
+    rebuild::write_output(output, &output_bytes)?;
+    Ok(edits.len())
+}
+
+pub(crate) type ResourceEdits = BTreeMap<PathBuf, Vec<u8>>;
+
+pub(crate) fn prepare_replacement<F: std::io::Read + std::io::Seek>(
+    source: &mut cfb::CompoundFile<F>,
+    project: &crate::Project,
+    index: usize,
+    frm: &Path,
+    frx: &Path,
+) -> Result<(String, ResourceEdits)> {
+    let module = project
+        .sources
+        .get(index)
+        .filter(|s| s.kind == crate::Kind::Form)
+        .ok_or_else(|| Error::format("UserForm index invalid"))?;
     let cp = project.directory.codepage;
     let (frame, mut resources) = read_pair(frm, frx, cp)?;
     if frame.name != module.name {
@@ -595,7 +628,7 @@ pub fn replace(
         return Err(Error::format("invalid designer storage identity"));
     }
     let frame_path = root.join(FRAME);
-    let old_frame_raw = read_stream(&mut source, &frame_path)?;
+    let old_frame_raw = read_stream(source, &frame_path)?;
     let old_frame = parse_frame(&decode(&old_frame_raw, cp)?)?;
     if old_frame.name != module.name
         || !old_frame.code.trim().is_empty()
@@ -645,7 +678,7 @@ pub fn replace(
         }
         if a.is_stream() {
             let bytes = read_stream(&mut resources, &relative)?;
-            if read_stream(&mut source, &path)? != bytes {
+            if read_stream(source, &path)? != bytes {
                 edits.insert(path, bytes);
             }
         }
@@ -661,19 +694,20 @@ pub fn replace(
         edits.insert(frame_path, encoded);
     }
     let replacement = restore_template_attributes(&module.text, &frame.code)?;
-    drop(source);
-    // The existing serializer verifies the protection/signature state, invalidates
-    // all compiled caches, and verifies code + unchanged streams before this edit.
-    let replacements = |_: &crate::Project| Ok(BTreeMap::from([(index, replacement)]));
-    let (rebuilt, _) = if edits.is_empty() {
-        rebuild::serialize_source_bytes(original, replacements)?
-    } else {
-        rebuild::serialize_bytes(original, replacements)?
-    };
+    if edits.keys().any(|path| !path.starts_with(&root)) {
+        return Err(Error::format("designer edit outside verified resource set"));
+    }
+    Ok((replacement, edits))
+}
+
+pub(crate) fn apply_resource_edits(rebuilt: Vec<u8>, edits: &ResourceEdits) -> Result<Vec<u8>> {
+    if edits.is_empty() {
+        return Ok(rebuilt);
+    }
     let mut copy = cfb::CompoundFile::open(Cursor::new(rebuilt.clone()))?;
     let expected_paths = rebuild::stream_paths(&copy);
-    for (path, data) in &edits {
-        if !path.starts_with(&root) || !expected_paths.contains(path) {
+    for (path, data) in edits {
+        if !expected_paths.contains(path) {
             return Err(Error::format("designer edit outside verified resource set"));
         }
         rebuild::rewrite_stream(&mut copy, path, data)?;
@@ -715,8 +749,7 @@ pub fn replace(
         return Err(Error::format("designer replacement changed entry metadata"));
     }
     crate::inspect_container(&mut verified)?;
-    rebuild::write_output(output, &output_bytes)?;
-    Ok(edits.len())
+    Ok(output_bytes)
 }
 
 #[cfg(test)]

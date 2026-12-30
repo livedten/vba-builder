@@ -113,6 +113,12 @@ pub const OPERATIONS: &[Operation] = &[
         [TEMPLATE, NEW_DIR]
     ),
     op!(
+        "Export project with FRM / FRX",
+        "Полный экспорт проекта с FRM / FRX",
+        "export-project-full",
+        [TEMPLATE, NEW_DIR]
+    ),
+    op!(
         "Rebuild from sources",
         "Сборка проекта из исходников",
         "build-project",

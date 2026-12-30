@@ -10,7 +10,7 @@
 
 For a single module use `vba-builder replace template.swp Main sources/modules/Main.bas patched.swp` (when that is its actual exported path). The legacy flat extract/build workflow remains available.
 
-The serializer verifies the output before exclusive creation of a new output file. If all code is unchanged after line-ending normalization, it creates an exact byte-for-byte copy without changing any stream. This is not a native rebuild or compilation. When source changes, it removes recognized compiled/performance caches from the copy rather than retaining stale code, and checks all remaining non-code stream payloads. If saving fails, review and remove any partial output manually. The template is never overwritten.
+The serializer verifies the output before exclusive creation of a new output file. If all code is unchanged after line-ending normalization (and, for schema 2, all logical designer resources match), it creates an exact byte-for-byte copy without changing any stream. This is not a native rebuild or compilation. When source or designer data changes, it removes recognized compiled/performance caches from the copy rather than retaining stale code, and checks all remaining non-code stream payloads. If saving fails, review and remove any partial output manually. The template is never overwritten.
 
 ## Host acceptance gate: SOLIDWORKS 2023+ x64
 

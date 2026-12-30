@@ -32,6 +32,7 @@ pub struct Directory {
     pub reference_info: Vec<ReferenceInfo>,
     pub modules: Vec<Module>,
     pub(crate) count_position: usize,
+    pub(crate) project_cookie_position: usize,
     pub(crate) references_start: usize,
     pub(crate) references_end: usize,
     pub(crate) system_kind: u32,
@@ -228,6 +229,7 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
         return Err(Error::format("too many modules"));
     }
     r.fixed(0x13, 2)?;
+    let project_cookie_position = r.pos - 2;
     let modules_start = r.pos;
     let mut modules = Vec::with_capacity(count);
     for _ in 0..count {
@@ -305,6 +307,7 @@ pub fn parse(data: &[u8]) -> Result<Directory> {
         reference_info,
         modules,
         count_position,
+        project_cookie_position,
         references_start,
         references_end,
         system_kind,

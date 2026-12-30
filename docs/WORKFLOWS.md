@@ -155,7 +155,7 @@ standalone .swp and raw .bin are supported; Office package repair is not yet sup
 
 Extract the Windows CI package and run `vba-builder-gui.exe`. Keep
 `vba-builder.exe` beside it. No Python installation is needed.
-Choose one of 44 operations (all CLI verbs plus the three native-code-page
+Choose one of 45 operations (all CLI verbs plus the three native-code-page
 class variants), enter local paths or use **Browse… / Обзор…** and select
 Run operation / Выполнить. A file dialog chooses an existing input or a new
 file path; choosing a new directory selects an existing parent and suggests

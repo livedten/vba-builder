@@ -3,7 +3,7 @@ use std::{env, path::Path, process::ExitCode};
 
 fn help() {
     println!(
-        "VBA Builder {}\n\nUSAGE:\n  vba-builder create-project <manifest.toml> <new.bin>\n  vba-builder create-swp <manifest.toml> <new.swp>\n  vba-builder office-inspect <file.xlsm|docm|pptm>\n  vba-builder office-extract <file> <new.bin>\n  vba-builder office-replace <file> <module> <source> <new-file>\n  vba-builder list-references <file>\n  vba-builder audit-references <file>\n  vba-builder diagnose <file> <new-report.toml>\n  vba-builder compare-projects <first-file> <second-file>\n  vba-builder verify-build <manifest.toml> <swp|bin>\n  vba-builder plan-reference-paths <project.swp|bin> <new-plan.toml>\n  vba-builder apply-reference-paths <project.swp|bin> <plan.toml> <new-output>\n  vba-builder make-host-kit <new-directory>\n  vba-builder check-host-report <report.toml> <tested-artifact>\n  vba-builder add-reference <template> <reference.toml> <new-output>\n  vba-builder remove-reference <template> <name> <new-output>\n  vba-builder copy-references <template> <donor> <new-output>\n  vba-builder batch-validate <directory>\n  vba-builder batch-create-swp <projects-directory> <new-output-directory>\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder remove-form <template> <name> <new-output>\n  vba-builder add-form <template> <donor> <name> <new-output>\n  vba-builder add-vbe-form <template> <form.frm> <form.frx> <code-page> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n  vba-builder export-project <template> <new-directory>\n  vba-builder build-project <template> <project-directory> <new-output>\n  vba-builder export-class <template> <name> <new.cls> [--native]\n  vba-builder add-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder replace-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder export-form <template> <name> <new-directory>\n  vba-builder verify-form <template> <name> <snapshot-directory>\n  vba-builder export-vbe-form <template> <name> <new-directory>\n  vba-builder verify-vbe-form <form.frm> <form.frx> <code-page>\n  vba-builder extract-vbe-form-code <form.frm> <form.frx> <code-page> <new-code-file>\n  vba-builder replace-vbe-form <template> <name> <form.frm> <form.frx> <new-output>\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
+        "VBA Builder {}\n\nUSAGE:\n  vba-builder create-project <manifest.toml> <new.bin>\n  vba-builder create-swp <manifest.toml> <new.swp>\n  vba-builder office-inspect <file.xlsm|docm|pptm>\n  vba-builder office-extract <file> <new.bin>\n  vba-builder office-replace <file> <module> <source> <new-file>\n  vba-builder list-references <file>\n  vba-builder audit-references <file>\n  vba-builder diagnose <file> <new-report.toml>\n  vba-builder compare-projects <first-file> <second-file>\n  vba-builder verify-build <manifest.toml> <swp|bin>\n  vba-builder plan-reference-paths <project.swp|bin> <new-plan.toml>\n  vba-builder apply-reference-paths <project.swp|bin> <plan.toml> <new-output>\n  vba-builder make-host-kit <new-directory>\n  vba-builder check-host-report <report.toml> <tested-artifact>\n  vba-builder add-reference <template> <reference.toml> <new-output>\n  vba-builder remove-reference <template> <name> <new-output>\n  vba-builder copy-references <template> <donor> <new-output>\n  vba-builder batch-validate <directory>\n  vba-builder batch-create-swp <projects-directory> <new-output-directory>\n  vba-builder inspect <file>\n  vba-builder extract <file> <new-directory>\n  vba-builder validate <file>\n  vba-builder replace <template> <module> <source-file> <new-output>\n  vba-builder build <template> <export-directory> <new-output>\n  vba-builder add-module <template> <name> <source.bas> <new-output>\n  vba-builder remove-module <template> <name> <new-output>\n  vba-builder remove-form <template> <name> <new-output>\n  vba-builder add-form <template> <donor> <name> <new-output>\n  vba-builder add-vbe-form <template> <form.frm> <form.frx> <code-page> <new-output>\n  vba-builder rename-module <template> <old-name> <new-name> <new-output>\n  vba-builder export-project <template> <new-directory>\n  vba-builder export-project-full <template> <new-directory>\n  vba-builder build-project <template> <project-directory> <new-output>\n  vba-builder export-class <template> <name> <new.cls> [--native]\n  vba-builder add-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder replace-class <template> <name> <source.cls> <new-output> [--native]\n  vba-builder export-form <template> <name> <new-directory>\n  vba-builder verify-form <template> <name> <snapshot-directory>\n  vba-builder export-vbe-form <template> <name> <new-directory>\n  vba-builder verify-vbe-form <form.frm> <form.frx> <code-page>\n  vba-builder extract-vbe-form-code <form.frm> <form.frx> <code-page> <new-code-file>\n  vba-builder replace-vbe-form <template> <name> <form.frm> <form.frx> <new-output>\n\nExperimental standalone VBA serialization; no macro execution or compilation.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -297,12 +297,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 report.modules, report.preserved_streams, report.bytes
             );
         }
-        ("export-project", 3) => {
-            let manifest =
-                vba_core::manifest::export_project(Path::new(&args[1]), Path::new(&args[2]))?;
+        ("export-project" | "export-project-full", 3) => {
+            let full = cmd == "export-project-full";
+            let manifest = if full {
+                vba_core::manifest::export_project_full(Path::new(&args[1]), Path::new(&args[2]))?
+            } else {
+                vba_core::manifest::export_project(Path::new(&args[1]), Path::new(&args[2]))?
+            };
             println!(
-                "Exported {} components and vba-project.toml. Forms are code-only.",
-                manifest.components.len()
+                "Exported {} components and vba-project.toml. {}",
+                manifest.components.len(),
+                if full {
+                    "Native-style FRM/FRX pairs; FRM uses project code page. Native VBE import unverified."
+                } else {
+                    "Forms are code-only."
+                }
             );
         }
         ("build-project", 4) => {
@@ -311,14 +320,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Path::new(&args[2]),
                 Path::new(&args[3]),
             )?;
-            if report.changed == 0 {
+            if report.changed == 0 && report.designer_streams_changed == 0 {
                 println!(
                     "No source changes: copied original bytes exactly; no native compilation performed."
                 );
             }
             println!(
-                "Serialized {} modules ({} changed); verified {} unchanged streams; {} bytes. Host testing is required.",
-                report.modules, report.changed, report.preserved_streams, report.bytes
+                "Serialized {} modules ({} changed); {} designer streams changed; verified {} unchanged streams; {} bytes. Host testing is required.",
+                report.modules,
+                report.changed,
+                report.designer_streams_changed,
+                report.preserved_streams,
+                report.bytes
             );
         }
         ("export-form" | "verify-form", 4) => {

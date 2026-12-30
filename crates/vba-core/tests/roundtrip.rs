@@ -292,6 +292,40 @@ fn unchanged_source_build_preserves_exact_template_bytes() {
 }
 
 #[test]
+fn changed_source_normalizes_project_and_module_cookies() {
+    use std::io::Read;
+    let temp = Temp::new();
+    let input = temp.0.join("template.swp");
+    fixture(&input, 0, false);
+    edit_dir(&input, |raw| {
+        let marker = [0x13, 0, 2, 0, 0, 0, 0xff, 0xff];
+        let pos = raw.windows(marker.len()).position(|w| w == marker).unwrap();
+        raw[pos + 6..pos + 8].copy_from_slice(&[0x34, 0x12]);
+    });
+    let module = temp.0.join("Main.bas");
+    let source = inspect(&input).unwrap();
+    fs::write(&module, source.sources[0].text.clone() + "' test\r\n").unwrap();
+    let output = temp.0.join("changed.swp");
+    assert_eq!(
+        rebuild::replace(&input, "Main", &module, &output)
+            .unwrap()
+            .changed,
+        1
+    );
+    let mut c = cfb::open(&output).unwrap();
+    let mut compressed = vec![];
+    c.open_stream("/apc/VBA/dir")
+        .unwrap()
+        .read_to_end(&mut compressed)
+        .unwrap();
+    let raw = compression::decompress(&compressed, 1024 * 1024).unwrap();
+    let project_cookie = [0x13, 0, 2, 0, 0, 0, 0xff, 0xff];
+    let module_cookie = [0x2c, 0, 2, 0, 0, 0, 0xff, 0xff];
+    assert_eq!(raw.windows(8).filter(|w| *w == project_cookie).count(), 1);
+    assert_eq!(raw.windows(8).filter(|w| *w == module_cookie).count(), 3);
+}
+
+#[test]
 fn rebuild_protection_signatures_and_errors() {
     let temp = Temp::new();
     let input = temp.0.join("template.swp");
@@ -1214,6 +1248,110 @@ fn direct_form_fixture(input: &std::path::Path) {
     c.set_state_bits("/apc/Dialog/i01", 71).unwrap();
     c.create_storage("/apc/Dialog/empty").unwrap();
     c.flush().unwrap();
+}
+
+#[test]
+fn full_project_multiple_forms_roundtrip_and_guards() {
+    use std::io::{Cursor, Read};
+    use vba_core::{manifest, vbeform};
+    let temp = Temp::new();
+    let source = temp.0.join("original.swp");
+    direct_form_fixture(&source);
+    add_forms_control_reference(&source, 3, true);
+    let pair = temp.0.join("pair");
+    vbeform::export(&source, "Dialog", &pair).unwrap();
+    let second_frm = pair.join("SecondDialog.frm");
+    let second_frx = pair.join("SecondDialog.frx");
+    fs::write(
+        &second_frm,
+        fs::read_to_string(pair.join("Dialog.frm"))
+            .unwrap()
+            .replace("Dialog", "SecondDialog"),
+    )
+    .unwrap();
+    fs::copy(pair.join("Dialog.frx"), &second_frx).unwrap();
+    let template = temp.0.join("two-forms.swp");
+    vbeform::add(&source, &second_frm, &second_frx, 1251, &template).unwrap();
+    let before = fs::read(&template).unwrap();
+    let folder = temp.0.join("full");
+    let m = manifest::export_project_full(&template, &folder).unwrap();
+    assert_eq!(m.schema_version, 2);
+    assert_eq!(
+        m.components
+            .iter()
+            .filter(|c| c.format == "vbe-form-pair-native")
+            .count(),
+        2
+    );
+    assert!(folder.join("forms/SecondDialog.frm").is_file());
+    assert!(folder.join("forms/Dialog.frx").is_file());
+    assert!(!folder.join("forms/Dialog.frm.txt").exists());
+    assert!(manifest::export_project_full(&template, &folder).is_err());
+    let copy = temp.0.join("copy.swp");
+    let report = manifest::build_project(&template, &folder, &copy).unwrap();
+    assert_eq!(report.changed, 0);
+    assert_eq!(report.designer_streams_changed, 0);
+    assert_eq!(fs::read(&copy).unwrap(), before);
+
+    let frm = folder.join("forms/Dialog.frm");
+    let original_frm = fs::read_to_string(&frm).unwrap();
+    fs::write(
+        &frm,
+        original_frm.replace("Demo", "New caption") + "' Form edit\r\n",
+    )
+    .unwrap();
+    let frx = folder.join("forms/SecondDialog.frx");
+    let raw = fs::read(&frx).unwrap();
+    let mut c = cfb::CompoundFile::open(Cursor::new(raw[24..].to_vec())).unwrap();
+    c.open_stream("/i01/o").unwrap().set_len(0).unwrap();
+    c.open_stream("/i01/o")
+        .unwrap()
+        .write_all(b"second edited resource")
+        .unwrap();
+    c.flush().unwrap();
+    let data = c.into_inner().into_inner();
+    let mut edited = raw[..24].to_vec();
+    edited[4..8].copy_from_slice(&(data.len() as u32).to_le_bytes());
+    edited.extend(data);
+    fs::write(&frx, &edited).unwrap();
+    let module = folder.join("modules/Main.bas");
+    let code = fs::read_to_string(&module).unwrap() + "' Module edit\r\n";
+    fs::write(&module, &code).unwrap();
+    let output = temp.0.join("changed.swp");
+    let report = manifest::build_project(&template, &folder, &output).unwrap();
+    assert_eq!(report.changed, 2);
+    assert_eq!(report.designer_streams_changed, 2);
+    let new = inspect(&output).unwrap();
+    assert!(
+        new.sources
+            .iter()
+            .any(|s| s.name == "Dialog" && s.text.ends_with("' Form edit\r\n"))
+    );
+    assert_eq!(new.sources[0].text, code);
+    let mut c = cfb::open(&output).unwrap();
+    let mut buf = vec![];
+    c.open_stream("/apc/SecondDialog/i01/o")
+        .unwrap()
+        .read_to_end(&mut buf)
+        .unwrap();
+    assert_eq!(buf, b"second edited resource");
+    drop(c);
+    assert_eq!(fs::read(&template).unwrap(), before);
+    assert!(manifest::build_project(&template, &folder, &output).is_err());
+    let rejected = temp.0.join("rejected.swp");
+    fs::remove_file(&frx).unwrap();
+    assert!(manifest::build_project(&template, &folder, &rejected).is_err());
+    assert!(!rejected.exists());
+    fs::write(&frx, &edited).unwrap();
+    fs::write(folder.join("forms/extra.frx"), b"unexpected").unwrap();
+    assert!(manifest::build_project(&template, &folder, &rejected).is_err());
+    assert!(!rejected.exists());
+    fs::remove_file(folder.join("forms/extra.frx")).unwrap();
+    let mut corrupt = edited;
+    corrupt[0] ^= 1;
+    fs::write(&frx, corrupt).unwrap();
+    assert!(manifest::build_project(&template, &folder, &rejected).is_err());
+    assert!(!rejected.exists());
 }
 
 #[test]

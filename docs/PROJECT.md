@@ -1,4 +1,4 @@
-# Manifest-driven projects (0.3.1-alpha.1)
+# Manifest-driven projects
 
 Export an existing standalone VBA template, edit the code, and create a separate output:
 
@@ -47,10 +47,44 @@ for ordinary classes; unsupported envelopes, class flags and structural edits to
 designer-backed classes are rejected. A class source must contain the matching
 VB_Name. Rename/remove do not update references in other source or toolbar entries.
 
-UserForms still export code only as .frm.txt; these files are not importable
-FRM forms. Existing designer streams and binary resources are preserved in the
-template. Building without the template, editing form design and producing FRX
-are not supported in this alpha.
+## Full project export with UserForms (schema 2)
+
+```powershell
+vba-builder.exe export-project-full Original.swp FullProject
+vba-builder.exe build-project Original.swp FullProject Updated.swp
+```
+
+```text
+FullProject/
+  vba-project.toml
+  modules/
+    Main.bas
+  classes/
+    Settings.cls
+  documents/
+    ThisLibrary.document.txt
+  forms/
+    Dialog.frm
+    Dialog.frx
+    SecondDialog.frm
+    SecondDialog.frx
+```
+
+Use the full export operation to include all supported forms' native-style pairs.
+Each FRM uses the original project code page (e.g. Windows-1251); BAS, CLS and
+other source components remain UTF-8. FRX is binary, not editable as text.
+Keep the adjacent pair names unchanged. The v2 manifest's form path ends in
+.frm and its format is vbe-form-pair-native; the matching .frx is mandatory.
+The template is still required, including its original references and host metadata.
+
+The builder checks all sources and pair resources before writing any output. It
+can apply code edits to multiple components and supported designer edits with
+matching topology/metadata in one operation. An unchanged full tree produces an
+exact copy of the input template. The previous schema 1 code-only export remains
+available; .frm.txt contains the stored source code, not a native FRM designer file.
+If a form's structure is unsupported, full export fails before creating the folder;
+use the code-only export instead. Native VBE import and actual changed-source
+SWP opening/compilation remain unverified.
 
 The program serializes project structure without launching a VBA host.
 It is not a VBA compiler. Test generated macros in the native host before use.

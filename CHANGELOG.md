@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.3-alpha.1 — 2026-12-30
+
+- Add a full template project export with native-style FRM/FRX pairs for every supported UserForm (manifest schema 2). Standard and class sources remain UTF-8; FRM uses the original project code page. Schema 1 code-only exports remain supported.
+- Build both manifest schemas in one pass; prepare all form code and resource edits before serializing, verify every resource change and unchanged stream, reject missing, extra, malformed or mismatched component files. Exact no-change builds remain byte-identical; report changed designer streams separately.
+- Normalize PROJECTCOOKIE and MODULECOOKIE to 0xFFFF in actual cache-invalidating serializations as required by MS-OVBA. No-change builds retain the original bytes. This is a specification correction, not proof of native SOLIDWORKS acceptance.
+- Add synthetic multi-form and mixed module/designer change regression tests, preserve original files and reject overwrite; expose full export in both GUI launchers. Native VBE import and changed-source host acceptance remain pending.
+
 ## 0.9.2-alpha.1 — 2026-12-30
 
 - Preserve the exact input bytes on unchanged code-only template builds and replacements, after existing protection, source and manifest checks. Do not discard performance caches for an unchanged project.

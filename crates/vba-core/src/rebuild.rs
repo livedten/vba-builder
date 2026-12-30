@@ -17,6 +17,7 @@ pub struct Report {
     pub modules: usize,
     pub changed: usize,
     pub removed_cache_streams: usize,
+    pub designer_streams_changed: usize,
     pub preserved_streams: usize,
     pub bytes: usize,
 }
@@ -214,6 +215,7 @@ fn serialize_impl(
             modules: project.sources.len(),
             changed: 0,
             removed_cache_streams: 0,
+            designer_streams_changed: 0,
             preserved_streams: stream_paths(&container).len(),
             bytes: original.len(),
         };
@@ -225,6 +227,9 @@ fn serialize_impl(
         MAX_STREAM as usize,
     )?;
     let parsed = dir::parse(&meta)?;
+    // MS-OVBA 2.3.4.2.3.1: PROJECTCOOKIE must be 0xFFFF on write.
+    meta[parsed.project_cookie_position..parsed.project_cookie_position + 2]
+        .copy_from_slice(&0xffffu16.to_le_bytes());
     let cache_path = project.storage.join("_VBA_PROJECT");
     let cache = read_stream(&mut container, &cache_path)?;
     if cache.len() < 7 || cache[..2] != [0xcc, 0x61] {
@@ -288,6 +293,9 @@ fn serialize_impl(
         }
         meta[module.offset_position..module.offset_position + 4]
             .copy_from_slice(&0u32.to_le_bytes());
+        // MS-OVBA 2.3.4.2.3.2.7: MODULECOOKIE must be 0xFFFF on write.
+        meta[module.cookie_position..module.cookie_position + 2]
+            .copy_from_slice(&0xffffu16.to_le_bytes());
         rewrite_stream(&mut container, &path, &source)?;
         edited.insert(path);
     }
@@ -355,6 +363,7 @@ fn serialize_impl(
         modules: expected.len(),
         changed,
         removed_cache_streams: caches.len(),
+        designer_streams_changed: 0,
         preserved_streams,
         bytes: bytes.len(),
     };
