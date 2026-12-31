@@ -239,6 +239,50 @@ fn color_property(
     });
 }
 
+enum WorkAction {
+    Apply,
+    Save,
+    Structure(StructureEdit),
+}
+struct Staged {
+    session: Arc<LayoutSession>,
+    selected: Option<String>,
+    saved: bool,
+}
+fn text_changed(session: &LayoutSession, draft: &Option<(usize, String)>) -> bool {
+    draft.as_ref().is_some_and(|(i, value)| {
+        session
+            .preview()
+            .controls
+            .get(*i)
+            .and_then(|c| match session.text_property(*i)? {
+                TextProperty::Caption => Some(c.caption.as_deref().unwrap_or("")),
+                TextProperty::Value => Some(c.value.as_deref().unwrap_or("")),
+            })
+            .is_some_and(|old| old != value)
+    })
+}
+fn style_changed(session: &LayoutSession, draft: &Option<(usize, StyleProperties)>) -> bool {
+    draft
+        .as_ref()
+        .is_some_and(|(i, value)| session.style(*i).is_some_and(|old| old != value))
+}
+fn next_control(
+    m: &FormPreview,
+    kind: ToolboxControl,
+    position: [i32; 2],
+) -> Option<StructureEdit> {
+    let name = (1..=2049)
+        .map(|i| format!("{}{}", kind.name(), i))
+        .find(|name| !m.controls.iter().any(|c| c.name.eq_ignore_ascii_case(name)))?;
+    Some(StructureEdit::Add {
+        kind,
+        name,
+        position,
+        size: [1600, 500],
+    })
+}
+
 pub struct Designer {
     path: String,
     form: String,
@@ -251,7 +295,7 @@ pub struct Designer {
     session: Option<Arc<LayoutSession>>,
     notice: String,
     output: String,
-    save_rx: Option<Receiver<Result<(), String>>>,
+    save_rx: Option<Receiver<Result<Staged, String>>>,
     saved: bool,
     zoom: f32,
     grid: bool,
@@ -264,6 +308,14 @@ pub struct Designer {
     confirm_remove: bool,
     text_draft: Option<(usize, String)>,
     style_draft: Option<(usize, StyleProperties)>,
+    origin: Option<Arc<LayoutSession>>,
+    unsaved: bool,
+    new_blank: bool,
+    blank_name: String,
+    blank_caption: String,
+    blank_size: [i32; 2],
+    blank_modal: bool,
+    placing: bool,
 }
 impl Default for Designer {
     fn default() -> Self {
@@ -292,6 +344,14 @@ impl Default for Designer {
             confirm_remove: false,
             text_draft: None,
             style_draft: None,
+            origin: None,
+            unsaved: false,
+            new_blank: false,
+            blank_name: "UserForm1".into(),
+            blank_caption: "UserForm1".into(),
+            blank_size: [300, 200],
+            blank_modal: false,
+            placing: false,
         }
     }
 }
@@ -306,6 +366,10 @@ impl Designer {
                         Ok(m) => {
                             self.model = Some(m.model);
                             self.session = m.session;
+                            self.origin = self.session.clone();
+                            self.unsaved = false;
+                            self.new_blank = false;
+                            self.placing = false;
                             self.notice = m.notice;
                             self.selected = None;
                             self.text_draft = None;
@@ -328,7 +392,26 @@ impl Designer {
                 Ok(result) => {
                     self.save_rx = None;
                     match result {
-                        Ok(()) => self.saved = true,
+                        Ok(result) => {
+                            self.selected = result.selected.as_ref().and_then(|name| {
+                                result
+                                    .session
+                                    .preview()
+                                    .controls
+                                    .iter()
+                                    .position(|c| &c.name == name)
+                            });
+                            self.model = Some(result.session.preview().clone());
+                            self.session = Some(result.session);
+                            self.saved = result.saved;
+                            self.unsaved = !result.saved;
+                            self.history = History::default();
+                            self.group.clear();
+                            self.drag = None;
+                            self.text_draft = None;
+                            self.style_draft = None;
+                            self.placing = false;
+                        }
                         Err(e) => self.error = e,
                     }
                 }
@@ -341,18 +424,92 @@ impl Designer {
                     .request_repaint_after(std::time::Duration::from_millis(100)),
             }
         }
-        let dirty = self
-            .model
-            .as_ref()
-            .zip(self.session.as_ref())
-            .is_some_and(|(m, s)| !pending(m, s.preview()).is_empty());
+        let draft_dirty = self.session.as_ref().is_some_and(|s| {
+            text_changed(s, &self.text_draft) || style_changed(s, &self.style_draft)
+        });
+        let dirty = self.unsaved
+            || draft_dirty
+            || self
+                .model
+                .as_ref()
+                .zip(self.session.as_ref())
+                .is_some_and(|(m, s)| !pending(m, s.preview()).is_empty());
         let saving = self.save_rx.is_some();
+        let mut requested: Option<WorkAction> = None;
         ui.heading(t("Form Designer", "Конструктор форм"));
         ui.label(t(
             "Experimental form editor · new FRM/FRX only · no VBA execution",
             "Экспериментальный редактор форм · новая пара FRM/FRX · без VBA",
         ));
         ui.add_enabled_ui(self.rx.is_none() && !dirty && !saving, |ui| {
+            egui::CollapsingHeader::new(t("New blank UserForm", "Новая пустая UserForm")).show(
+                ui,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Name");
+                        ui.text_edit_singleline(&mut self.blank_name);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Caption");
+                        ui.text_edit_singleline(&mut self.blank_caption);
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, key) in ["Width", "Height"].into_iter().enumerate() {
+                            ui.label(key);
+                            ui.add(
+                                egui::DragValue::new(&mut self.blank_size[i])
+                                    .range(15..=1500)
+                                    .suffix(" pt"),
+                            );
+                        }
+                        ui.checkbox(&mut self.blank_modal, "ShowModal");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(t("Code page", "Кодировка"));
+                        ui.text_edit_singleline(&mut self.cp);
+                    });
+                    if ui
+                        .button(t("Create in memory", "Создать в памяти"))
+                        .clicked()
+                    {
+                        let result =
+                            self.cp
+                                .parse::<u16>()
+                                .map_err(|e| e.to_string())
+                                .and_then(|cp| {
+                                    LayoutSession::blank(
+                                        &self.blank_name,
+                                        &self.blank_caption,
+                                        self.blank_size.map(|v| v * 20),
+                                        self.blank_modal,
+                                        cp,
+                                    )
+                                    .map_err(|e| e.to_string())
+                                });
+                        match result {
+                            Ok(s) => {
+                                let s = Arc::new(s);
+                                self.model = Some(s.preview().clone());
+                                self.session = Some(Arc::clone(&s));
+                                self.origin = Some(s);
+                                self.new_blank = true;
+                                self.unsaved = true;
+                                self.saved = false;
+                                self.selected = None;
+                                self.history = History::default();
+                                self.group.clear();
+                                self.drag = None;
+                                self.text_draft = None;
+                                self.style_draft = None;
+                                self.placing = false;
+                                self.error.clear();
+                                self.notice.clear();
+                            }
+                            Err(e) => self.error = e,
+                        }
+                    }
+                },
+            );
             let prev = (
                 self.path.clone(),
                 self.form.clone(),
@@ -410,6 +567,10 @@ impl Designer {
             {
                 self.model = None;
                 self.session = None;
+                self.origin = None;
+                self.unsaved = false;
+                self.new_blank = false;
+                self.placing = false;
                 self.notice.clear();
                 self.saved = false;
                 self.selected = None;
@@ -430,6 +591,10 @@ impl Designer {
             {
                 self.model = None;
                 self.session = None;
+                self.origin = None;
+                self.unsaved = false;
+                self.new_blank = false;
+                self.placing = false;
                 self.notice.clear();
                 self.saved = false;
                 self.error.clear();
@@ -605,26 +770,42 @@ impl Designer {
                 });
             });
             let edits = pending(m, s.preview());
+            let mut reset = false;
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!(
                     "{}: {}",
-                    t("Changed controls", "Изменено элементов"),
+                    t("Pending geometry", "Изменена геометрия"),
                     edits.len()
                 ));
+                if self.unsaved {
+                    ui.label(t("Staged changes", "Есть изменения в памяти"));
+                }
                 if ui
                     .add_enabled(
-                        !saving && !edits.is_empty(),
-                        egui::Button::new(t("Reset all", "Сбросить всё")),
+                        !saving && (dirty || self.saved),
+                        egui::Button::new(t("Reset to original", "Сбросить к исходной форме")),
                     )
                     .clicked()
                 {
-                    self.history.record(snapshot(m));
-                    *m = s.preview().clone();
-                    self.drag = None;
-                    self.saved = false;
+                    reset = true;
                 }
             });
-            let edits = pending(m, s.preview());
+            if reset {
+                if let Some(origin) = &self.origin {
+                    self.model = Some(origin.preview().clone());
+                    self.session = Some(Arc::clone(origin));
+                }
+                self.unsaved = self.new_blank;
+                self.saved = false;
+                self.history = History::default();
+                self.drag = None;
+                self.selected = None;
+                self.group.clear();
+                self.text_draft = None;
+                self.style_draft = None;
+                self.placing = false;
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.label(t("New folder", "Новая папка"));
                 if ui
@@ -652,22 +833,17 @@ impl Designer {
             });
             if ui
                 .add_enabled(
-                    !saving && !edits.is_empty() && !self.output.trim().is_empty(),
-                    egui::Button::new(t("Save new FRM + FRX", "Сохранить новые FRM + FRX")),
+                    !saving
+                        && (dirty || !edits.is_empty() || self.saved)
+                        && !self.output.trim().is_empty(),
+                    egui::Button::new(t(
+                        "Save all to new FRM + FRX",
+                        "Сохранить всё в новые FRM + FRX",
+                    )),
                 )
                 .clicked()
             {
-                let source = Arc::clone(s);
-                let out = PathBuf::from(&self.output);
-                let (tx, rx) = mpsc::channel();
-                self.error.clear();
-                self.saved = false;
-                match std::thread::Builder::new().spawn(move || {
-                    let _ = tx.send(source.save(&edits, &out).map_err(|e| e.to_string()));
-                }) {
-                    Ok(_) => self.save_rx = Some(rx),
-                    Err(e) => self.error = e.to_string(),
-                }
+                requested = Some(WorkAction::Save);
             }
             egui::CollapsingHeader::new(t("Toolbox — add/remove controls", "Toolbox — добавить/удалить элементы"))
                 .id_salt("structure_toolbox")
@@ -676,37 +852,31 @@ impl Designer {
                         ui.label(t("Unavailable: requires a verified flat form with explicit IDs and tab order.", "Недоступно: нужна проверенная плоская форма с ID и порядком TabIndex."));
                         return;
                     }
-                    ui.label(t("One operation writes a new pair. Open the saved pair to see the result. Save/reset pending geometry first.", "Одна операция сохраняет новую пару. Откройте её для просмотра результата. Сначала сохраните/сбросьте геометрию."));
-                    let allow = self.save_rx.is_none() && pending(m,s.preview()).is_empty() && !self.output.trim().is_empty();
+                    ui.label(t("Edits accumulate in memory until Save all.","Изменения накапливаются в памяти до сохранения."));
+                    let allow = !saving && requested.is_none();
                     let mut action = None;
                     ui.horizontal_wrapped(|ui| {
                         egui::ComboBox::from_id_salt("toolbox_kind").selected_text(self.toolbox_kind.name()).show_ui(ui, |ui| {
                             for kind in ToolboxControl::ALL { ui.selectable_value(&mut self.toolbox_kind,kind,kind.name()); }
                         });
-                        if ui.add_enabled(allow,egui::Button::new(t("Add to new pair","Добавить в новую пару"))).clicked() {
+                        if ui.add_enabled(allow,egui::Button::new(t("Add control","Добавить элемент"))).clicked() {
                             let name=(1..=2049).map(|i|format!("{}{}",self.toolbox_kind.name(),i))
                                 .find(|name| !m.controls.iter().any(|c|c.name.eq_ignore_ascii_case(name)));
                             if let Some(name)=name {
                                 action=Some(StructureEdit::Add{kind:self.toolbox_kind,name,position:[200,200],size:[1600,500]});
                             }
                         }
+                        if ui.add_enabled(allow,egui::Button::new(if self.placing {t("Cancel placement","Отменить размещение")} else {t("Place on canvas","Разместить на форме")})).clicked(){self.placing = !self.placing;}
                     });
+                    if self.placing {ui.label(t("Click the form body to place the control.","Щёлкните в рабочей области формы."));}
                     ui.label(t("Removal keeps VBA source unchanged. Review all project references and handlers before using the output.", "Удаление не меняет VBA-код. Проверьте ссылки и обработчики во всём проекте перед использованием."));
                     ui.checkbox(&mut self.confirm_remove,t("I have reviewed references","Я проверил ссылки"));
-                    if ui.add_enabled(allow && self.confirm_remove && self.selected.is_some(),egui::Button::new(t("Remove selected into new pair","Удалить выбранный в новой паре"))).clicked() {
+                    if ui.add_enabled(allow && self.confirm_remove && self.selected.is_some(),egui::Button::new(t("Remove selected","Удалить выбранный"))).clicked() {
                         if let Some(index)=self.selected { action=Some(StructureEdit::Remove{index}); }
                     }
                     if let Some(edit)=action {
                         self.confirm_remove=false;
-                        let source=Arc::clone(s);
-                        let out=PathBuf::from(&self.output);
-                        let (tx,rx)=mpsc::channel();
-                        self.error.clear(); self.saved=false;
-                        match std::thread::Builder::new().spawn(move|| {
-                            let _=tx.send(source.save_structure(&edit,&out).map_err(|e|e.to_string()));
-                        }) {
-                            Ok(_)=>self.save_rx=Some(rx), Err(e)=>self.error=e.to_string(),
-                        }
+                        requested=Some(WorkAction::Structure(edit));
                     }
                 });
             if saving || self.save_rx.is_some() {
@@ -728,9 +898,13 @@ impl Designer {
             .id_salt("form_canvas")
             .max_height(380.)
             .show(ui, |ui| {
-                let (r, _) = ui.allocate_exact_size(
+                let (r, placement_response) = ui.allocate_exact_size(
                     egui::vec2(width * scale, height * scale + 26.),
-                    egui::Sense::hover(),
+                    if self.placing && !saving {
+                        egui::Sense::click()
+                    } else {
+                        egui::Sense::hover()
+                    },
                 );
                 let body = egui::Rect::from_min_max(r.min + egui::vec2(0., 26.), r.max);
                 let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
@@ -748,6 +922,22 @@ impl Designer {
                     Color32::WHITE,
                 );
                 let factor = 96. / 2540. * scale;
+                if self.placing && requested.is_none() && placement_response.clicked() {
+                    if let Some(pos) = placement_response
+                        .interact_pointer_pos()
+                        .filter(|p| body.contains(*p))
+                    {
+                        let offset = (pos - body.min) / factor;
+                        if let Some(edit) = next_control(
+                            m,
+                            self.toolbox_kind,
+                            [offset.x.round() as i32, offset.y.round() as i32],
+                        ) {
+                            requested = Some(WorkAction::Structure(edit));
+                            self.placing = false;
+                        }
+                    }
+                }
                 if self.grid && grid_step(self.grid_pt) as f32 * factor >= 4. {
                     let step = grid_step(self.grid_pt) as f32 * factor;
                     let grid_painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
@@ -785,16 +975,24 @@ impl Designer {
                     let resp = ui.interact(
                         cr,
                         ui.id().with(("preview_control", i)),
-                        if can_edit && self.save_rx.is_none() && editable(c) {
+                        if self.placing || saving {
+                            egui::Sense::hover()
+                        } else if can_edit && editable(c) {
                             egui::Sense::click_and_drag()
                         } else {
                             egui::Sense::click()
                         },
                     );
-                    if resp.clicked() || resp.dragged() {
+                    if (resp.clicked() || resp.dragged())
+                        && (!draft_dirty || self.selected == Some(i))
+                    {
                         self.selected = Some(i);
                     }
-                    if resp.dragged() && can_edit && self.save_rx.is_none() && editable(c) {
+                    if resp.dragged()
+                        && can_edit
+                        && editable(c)
+                        && (!draft_dirty || self.selected == Some(i))
+                    {
                         if resp.drag_started() || self.drag.as_ref().is_none_or(|d| d.index != i) {
                             self.drag = Some(DragGesture::new(i, pos));
                         }
@@ -909,12 +1107,13 @@ impl Designer {
         if record_drag {
             self.history.record(before_canvas);
         }
-        let can_save_text = self
-            .session
-            .as_ref()
-            .is_some_and(|s| pending(m, s.preview()).is_empty())
-            && self.save_rx.is_none()
-            && !self.output.trim().is_empty();
+        let can_save_text = !saving && requested.is_none();
+        if draft_dirty {
+            ui.label(t(
+                "Apply selected changes before selecting another control, or Save all.",
+                "Примените свойства перед выбором другого элемента или сохраните всё.",
+            ));
+        }
         let before_properties = snapshot(m);
         let mut record_property = false;
         ui.columns(2, |cols| {
@@ -953,7 +1152,7 @@ impl Designer {
                                         if c.size.is_none() { " *" } else { "" }
                                     ),
                                 )
-                                .clicked()
+                                .clicked() && (!draft_dirty || self.selected==Some(i)) && !saving
                             {
                                 self.selected = Some(i);
                             }
@@ -1006,7 +1205,7 @@ impl Designer {
                     }
                 }
                 let index = self.selected.unwrap();
-                if let Some((session, property)) = self.session.as_ref().and_then(|s| s.text_property(index).map(|p| (s, p))) {
+                if let Some(property) = self.session.as_ref().and_then(|s|s.text_property(index)) {
                     let original = match property {
                         TextProperty::Caption => c.caption.as_deref(),
                         TextProperty::Value => c.value.as_deref(),
@@ -1017,20 +1216,8 @@ impl Designer {
                     let (_, draft) = self.text_draft.as_mut().unwrap();
                     cols[1].label(match property { TextProperty::Caption=>"Caption", TextProperty::Value=>"Value" });
                     cols[1].add_enabled(self.save_rx.is_none(), egui::TextEdit::singleline(draft).char_limit(1024));
-                    cols[1].label(t("Save to a new folder, then reopen the pair. Save/reset geometry first.", "Сохраните в новую папку и откройте пару. Сначала сохраните/сбросьте геометрию."));
-                    let allow = can_save_text && !record_property && draft != original;
-                    if cols[1].add_enabled(allow, egui::Button::new(t("Save text property to new pair", "Сохранить свойство в новой паре"))).clicked() {
-                        let source = Arc::clone(session);
-                        let value = draft.clone();
-                        let out = PathBuf::from(&self.output);
-                        let (tx, rx) = mpsc::channel();
-                        self.error.clear();
-                        self.saved = false;
-                        match std::thread::Builder::new().spawn(move || {
-                            let _ = tx.send(source.save_text(index, property, &value, &out).map_err(|e|e.to_string()));
-                        }) {
-                            Ok(_)=>self.save_rx=Some(rx), Err(e)=>self.error=e.to_string(),
-                        }
+                    if cols[1].add_enabled(can_save_text && draft!=original,egui::Button::new(t("Apply properties in memory","Применить свойства в памяти"))).clicked(){
+                        requested=Some(WorkAction::Apply);
                     }
                 } else {
                     if let Some(caption) = &c.caption {
@@ -1087,18 +1274,8 @@ impl Designer {
                         ui.label(t("Approximate preview: RGB and font size only; no native font rendering.","Условный просмотр: RGB и размер шрифта; без нативного отображения шрифтов."));
                         if ui.button(t("Reset appearance draft","Сбросить изменения оформления")).clicked() {*draft=original.clone();}
                     });
-                    let allow=can_save_text && !record_property && draft!=original && self.save_rx.is_none();
-                    if cols[1].add_enabled(allow,egui::Button::new(t("Save appearance to new pair","Сохранить оформление в новой паре"))).clicked() {
-                        let source=Arc::clone(session);
-                        let style=draft.clone();
-                        let out=PathBuf::from(&self.output);
-                        let (tx,rx)=mpsc::channel();
-                        self.error.clear(); self.saved=false;
-                        match std::thread::Builder::new().spawn(move|| {
-                            let _=tx.send(source.save_style(index,&style,&out).map_err(|e|e.to_string()));
-                        }) {
-                            Ok(_)=>self.save_rx=Some(rx), Err(e)=>self.error=e.to_string(),
-                        }
+                    if cols[1].add_enabled(can_save_text && draft!=original,egui::Button::new(t("Apply appearance in memory","Применить оформление в памяти"))).clicked(){
+                        requested=Some(WorkAction::Apply);
                     }
                 }
                 if let Some(w) = &c.detail_warning {
@@ -1124,6 +1301,70 @@ impl Designer {
         }
         if record_property {
             self.history.record(before_properties);
+        }
+        if let (Some(action), Some(source)) = (requested, self.session.as_ref()) {
+            let source = Arc::clone(source);
+            let edits = pending(m, source.preview());
+            let text = self
+                .text_draft
+                .clone()
+                .filter(|_| text_changed(&source, &self.text_draft));
+            let style = self
+                .style_draft
+                .clone()
+                .filter(|_| style_changed(&source, &self.style_draft));
+            let mut selected = self
+                .selected
+                .and_then(|i| m.controls.get(i).map(|c| c.name.clone()));
+            let output = PathBuf::from(&self.output);
+            let (tx, rx) = mpsc::channel();
+            self.error.clear();
+            self.saved = false;
+            match std::thread::Builder::new().spawn(move || {
+                let result = (|| -> Result<Staged, String> {
+                    let mut current = source;
+                    if !edits.is_empty() {
+                        current =
+                            Arc::new(current.stage_geometry(&edits).map_err(|e| e.to_string())?);
+                    }
+                    if let Some((i, value)) = text {
+                        let p = current
+                            .text_property(i)
+                            .ok_or_else(|| "unavailable text property".to_owned())?;
+                        current = Arc::new(
+                            current
+                                .stage_text(i, p, &value)
+                                .map_err(|e| e.to_string())?,
+                        );
+                    }
+                    if let Some((i, value)) = style {
+                        current =
+                            Arc::new(current.stage_style(i, &value).map_err(|e| e.to_string())?);
+                    }
+                    let saved = matches!(&action, WorkAction::Save);
+                    if let WorkAction::Structure(edit) = action {
+                        selected = match &edit {
+                            StructureEdit::Add { name, .. } => Some(name.clone()),
+                            StructureEdit::Remove { .. } => None,
+                        };
+                        current =
+                            Arc::new(current.stage_structure(&edit).map_err(|e| e.to_string())?);
+                    }
+                    if saved {
+                        current.write_new(&output).map_err(|e| e.to_string())?;
+                    }
+                    Ok(Staged {
+                        session: current,
+                        selected,
+                        saved,
+                    })
+                })()
+                .map_err(|e| e.to_string());
+                let _ = tx.send(result);
+            }) {
+                Ok(_) => self.save_rx = Some(rx),
+                Err(e) => self.error = e.to_string(),
+            }
         }
     }
 }

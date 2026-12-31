@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.13-alpha.1 — 2026-12-31
+
+- Focus staged form editing: apply geometry, text, appearance and structural changes in memory, then save one new FRM/FRX pair. Add controls by clicking the canvas; reset to original and preserve prior snapshot on validation failure. Experimental template-free blank UserForm generation with name, caption, client dimensions and modal setting; native import acceptance pending.
+
 ## 0.9.12-alpha.1 — 2026-12-31
 
 - Experimental Focus appearance inspector: RGB ForeColor/BackColor with default reset, ComboBox ListWidth, contiguous TabIndex reorder, verified TextProps font family/size and four effects, with approximate text/color/size draft preview. New pair only; source VBA and unrelated object records are preserved. Native host acceptance remains pending.

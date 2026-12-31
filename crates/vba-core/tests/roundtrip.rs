@@ -2372,3 +2372,82 @@ fn toolbox_writes_new_native_pair_and_preserves_input() {
     );
     assert!(!blocked.exists());
 }
+
+#[test]
+fn blank_form_and_combined_staging_write_once() {
+    use vba_core::{
+        form_preview::{GeometryEdit, StructureEdit, TextProperty, ToolboxControl},
+        vbeform::LayoutSession,
+    };
+    let temp = Temp::new();
+    let out = temp.0.join("new");
+    let empty = LayoutSession::blank("UserForm1", "Проверка", [6000, 4000], false, 1251).unwrap();
+    assert!(empty.structure_supported());
+    assert_eq!(empty.preview().client_twips, [6000, 4000]);
+    assert_eq!(empty.preview().caption, "Проверка");
+    assert!(empty.preview().controls.is_empty());
+    assert!(LayoutSession::blank("bad/name", "Form", [6000, 4000], false, 1251).is_err());
+    assert!(LayoutSession::blank("Form", "bad\"title", [6000, 4000], false, 1251).is_err());
+    assert!(LayoutSession::blank("Form", "Form", [0, 4000], false, 1251).is_err());
+    let a = empty
+        .stage_structure(&StructureEdit::Add {
+            kind: ToolboxControl::Label,
+            name: "Label1".into(),
+            position: [200, 200],
+            size: [1200, 500],
+        })
+        .unwrap();
+    let b = a
+        .stage_structure(&StructureEdit::Add {
+            kind: ToolboxControl::ComboBox,
+            name: "ComboBox1".into(),
+            position: [300, 900],
+            size: [1600, 500],
+        })
+        .unwrap();
+    let c = b
+        .stage_text(0, TextProperty::Caption, "Выберите тип")
+        .unwrap();
+    let mut style = c.style(1).unwrap().clone();
+    style.list_width = Some(6350);
+    style.fore_color = Some(0x00010203);
+    style.tab_index = 0;
+    style.font.as_mut().unwrap().name = "Segoe UI".into();
+    style.font.as_mut().unwrap().height_twips = 180;
+    let d = c.stage_style(1, &style).unwrap();
+    let e = d
+        .stage_geometry(&[GeometryEdit {
+            index: 1,
+            position: [350, 950],
+            size: [6350, 500],
+        }])
+        .unwrap();
+    assert!(!out.exists());
+    assert!(e.stage_text(1, TextProperty::Caption, "invalid").is_err());
+    assert!(empty.preview().controls.is_empty());
+    assert_eq!(a.preview().controls.len(), 1);
+    assert_eq!(b.preview().controls[0].caption.as_deref(), Some("Label1"));
+    assert_eq!(
+        e.preview().controls[0].caption.as_deref(),
+        Some("Выберите тип")
+    );
+    e.write_new(&out).unwrap();
+    let frm = out.join("UserForm1.frm");
+    let frx = out.join("UserForm1.frx");
+    let saved = LayoutSession::from_pair(&frm, &frx, 1251).unwrap();
+    assert_eq!(saved.preview(), e.preview());
+    assert_eq!(saved.style(1), Some(&style));
+    assert_eq!(saved.style(0).unwrap().tab_index, 1);
+    let bytes = fs::read(&frx).unwrap();
+    assert!(e.write_new(&out).is_err());
+    assert_eq!(fs::read(&frx).unwrap(), bytes);
+    let code = std::fs::read(&frm).unwrap();
+    assert!(
+        code.windows(b"ShowModal = 0".len())
+            .any(|x| x == b"ShowModal = 0")
+    );
+    assert!(
+        code.windows(b"Option Explicit".len())
+            .any(|x| x == b"Option Explicit")
+    );
+}

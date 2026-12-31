@@ -1,6 +1,6 @@
 # Native host compatibility and 1.0 release gate
 
-Status for 0.9.12-alpha.1: experimental. **No native VBA host has yet passed
+Status for 0.9.13-alpha.1: experimental. **No native VBA host has yet passed
 the complete acceptance suite.** Rust tests and CI builds do not establish
 VBE compatibility.
 

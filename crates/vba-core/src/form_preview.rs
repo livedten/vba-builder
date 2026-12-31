@@ -765,6 +765,26 @@ fn depth_array(count: usize) -> Vec<u8> {
     b
 }
 
+/// Generate a minimal empty FormControl with explicit highest-used ID,
+/// displayed/logical size and no class table (MS-OFORMS 2.2.10).
+pub(crate) fn blank_form_stream(client_twips: [i32; 2]) -> Result<Vec<u8>> {
+    if client_twips.iter().any(|&v| !(300..=30000).contains(&v)) {
+        return Err(Error::format("form client dimensions outside 15–1500 pt"));
+    }
+    let size = client_twips.map(|v| ((i64::from(v) * 2540 + 720) / 1440) as i32);
+    let mut b = Vec::new();
+    b.extend(0x08000648u32.to_le_bytes()); // ID, BooleanProperties, sizes, DrawBuffer
+    b.extend(0u32.to_le_bytes()); // no used IDs
+    b.extend(0x8004u32.to_le_bytes());
+    b.extend(32000u32.to_le_bytes());
+    add_point(&mut b, size);
+    add_point(&mut b, size);
+    let mut f = record_bytes(0x0400, &b)?;
+    f.extend([0; 8]); // CountOfSites and CountOfBytes
+    validated_structure(&f, &[])?;
+    Ok(f)
+}
+
 fn validated_structure(f: &[u8], o: &[u8]) -> Result<ParsedLayout> {
     let parsed = parse_layout(f, o)?;
     if parsed.site_end != f.len() {

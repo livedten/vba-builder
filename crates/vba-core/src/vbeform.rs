@@ -871,6 +871,67 @@ pub struct LayoutSession {
 }
 
 impl LayoutSession {
+    /// Experimental source-only UserForm. The wrapper is empirical; no host acceptance
+    /// or execution is implied. All components are generated from documented records.
+    pub fn blank(
+        name: &str,
+        caption: &str,
+        client_twips: [i32; 2],
+        modal: bool,
+        code_page: u16,
+    ) -> Result<Self> {
+        if !identifier(name)
+            || !name.is_ascii()
+            || caption.encode_utf16().count() > 128
+            || caption.chars().any(|c| c.is_control() || c == '"')
+        {
+            return Err(Error::format("invalid form name or caption"));
+        }
+        let f = crate::form_preview::blank_form_stream(client_twips)?;
+        let filename = format!("{name}.frx");
+        let text = format!(
+            "VERSION 5.00\r\nBegin {{{CLSID}}} {name}\r\n   Caption = \"{caption}\"\r\n   ClientHeight = {}\r\n   ClientLeft = 120\r\n   ClientTop = 465\r\n   ClientWidth = {}\r\n   OleObjectBlob = \"{filename}\":0000\r\n   ShowModal = {}\r\n   StartUpPosition = 1\r\nEnd\r\nAttribute VB_Name = \"{name}\"\r\nAttribute VB_GlobalNameSpace = False\r\nAttribute VB_Creatable = False\r\nAttribute VB_PredeclaredId = True\r\nAttribute VB_Exposed = False\r\nOption Explicit\r\n",
+            client_twips[1],
+            client_twips[0],
+            if modal { "-1" } else { "0" }
+        );
+        let frm = classfile::encoded(&text, code_page)?;
+        let frame = parse_frame(&decode(&frm, code_page)?)?;
+        // MS-OLEDS 2.3.7/2.3.8: reserved header, ANSI display name,
+        // zero clipboard marker. Optional extensions omitted.
+        let mut comp = vec![0; 28];
+        let display = b"Microsoft Forms 2.0 Form\0";
+        comp.extend((display.len() as u32).to_le_bytes());
+        comp.extend(display);
+        comp.extend(0u32.to_le_bytes());
+        let mut c =
+            cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new()))?;
+        c.set_storage_clsid(
+            "/",
+            CLSID.parse().map_err(|_| Error::format("invalid CLSID"))?,
+        )?;
+        c.create_stream("/f")?.write_all(&f)?;
+        c.create_stream("/o")?;
+        c.create_stream("/\u{1}CompObj")?.write_all(&comp)?;
+        c.flush()?;
+        let raw = c.into_inner().into_inner();
+        let mut frx = PREFIX.to_vec();
+        frx.extend((raw.len() as u32).to_le_bytes());
+        for v in geometry(&frame)? {
+            frx.extend(v.to_le_bytes());
+        }
+        frx.extend(raw);
+        let session = Self::new(frm, frx, filename, code_page)?;
+        if !session.structural
+            || !session.preview.controls.is_empty()
+            || session.preview.client_twips != client_twips
+            || session.preview.caption != caption
+        {
+            return Err(Error::format("blank form verification failed"));
+        }
+        Ok(session)
+    }
+
     pub fn from_pair(frm: &Path, frx: &Path, code_page: u16) -> Result<Self> {
         let (frm, frx, filename) = load_pair_bytes(frm, frx)?;
         Self::new(frm, frx, filename, code_page)
@@ -934,8 +995,11 @@ impl LayoutSession {
     /// position and size fields are rewritten, with unchanged VBA text and logical
     /// resource inventory verified before any output is created.
     pub fn save(&self, edits: &[crate::form_preview::GeometryEdit], out: &Path) -> Result<()> {
+        self.stage_geometry(edits)?.write_new(out)
+    }
+    pub fn stage_geometry(&self, edits: &[crate::form_preview::GeometryEdit]) -> Result<Self> {
         let text = decode(&self.frm, self.code_page)?;
-        let (frame, mut c) = pair(&text, &self.frx, &self.filename)?;
+        let (_, mut c) = pair(&text, &self.frx, &self.filename)?;
         let f = read_stream(&mut c, Path::new("/f"))?;
         let o = read_stream(&mut c, Path::new("/o"))?;
         drop(c);
@@ -955,7 +1019,7 @@ impl LayoutSession {
         if changes.is_empty() {
             return Err(Error::format("no changed geometry"));
         }
-        self.write_pair(&text, &frame, changes, &expected, out)
+        self.stage_pair(changes, &expected)
     }
 
     pub fn structure_supported(&self) -> bool {
@@ -969,6 +1033,9 @@ impl LayoutSession {
         edit: &crate::form_preview::StructureEdit,
         out: &Path,
     ) -> Result<()> {
+        self.stage_structure(edit)?.write_new(out)
+    }
+    pub fn stage_structure(&self, edit: &crate::form_preview::StructureEdit) -> Result<Self> {
         use crate::form_preview::StructureEdit;
         if !self.structural {
             return Err(Error::format("structural edits unavailable for this form"));
@@ -1005,7 +1072,7 @@ impl LayoutSession {
         let mut changes = ResourceEdits::new();
         changes.insert(PathBuf::from("/f"), nf);
         changes.insert(PathBuf::from("/o"), no);
-        self.write_pair(&text, &frame, changes, &expected, out)
+        self.stage_pair(changes, &expected)
     }
 
     pub fn text_property(&self, index: usize) -> Option<crate::form_preview::TextProperty> {
@@ -1020,11 +1087,19 @@ impl LayoutSession {
         value: &str,
         out: &Path,
     ) -> Result<()> {
+        self.stage_text(index, property, value)?.write_new(out)
+    }
+    pub fn stage_text(
+        &self,
+        index: usize,
+        property: crate::form_preview::TextProperty,
+        value: &str,
+    ) -> Result<Self> {
         if self.text_property(index) != Some(property) {
             return Err(Error::format("text property unavailable for this control"));
         }
         let text = decode(&self.frm, self.code_page)?;
-        let (frame, mut c) = pair(&text, &self.frx, &self.filename)?;
+        let (_, mut c) = pair(&text, &self.frx, &self.filename)?;
         let f = read_stream(&mut c, Path::new("/f"))?;
         let o = read_stream(&mut c, Path::new("/o"))?;
         drop(c);
@@ -1034,7 +1109,7 @@ impl LayoutSession {
         let mut changes = ResourceEdits::new();
         changes.insert(PathBuf::from("/f"), nf);
         changes.insert(PathBuf::from("/o"), no);
-        self.write_pair(&text, &frame, changes, &expected, out)
+        self.stage_pair(changes, &expected)
     }
 
     pub fn style(&self, index: usize) -> Option<&crate::form_preview::StyleProperties> {
@@ -1048,11 +1123,18 @@ impl LayoutSession {
         style: &crate::form_preview::StyleProperties,
         out: &Path,
     ) -> Result<()> {
+        self.stage_style(index, style)?.write_new(out)
+    }
+    pub fn stage_style(
+        &self,
+        index: usize,
+        style: &crate::form_preview::StyleProperties,
+    ) -> Result<Self> {
         if self.style(index).is_none() {
             return Err(Error::format("style unavailable for this control"));
         }
         let text = decode(&self.frm, self.code_page)?;
-        let (frame, mut c) = pair(&text, &self.frx, &self.filename)?;
+        let (_, mut c) = pair(&text, &self.frx, &self.filename)?;
         let f = read_stream(&mut c, Path::new("/f"))?;
         let o = read_stream(&mut c, Path::new("/o"))?;
         drop(c);
@@ -1064,17 +1146,16 @@ impl LayoutSession {
         if no != o {
             changes.insert(PathBuf::from("/o"), no);
         }
-        self.write_pair(&text, &frame, changes, &self.preview, out)
+        self.stage_pair(changes, &self.preview)
     }
 
-    fn write_pair(
+    /// Rebuild and reparse entirely in memory. An invalid edit cannot modify
+    /// either the previous session or the source files.
+    fn stage_pair(
         &self,
-        text: &str,
-        frame: &Frame,
         changes: ResourceEdits,
         expected: &crate::form_preview::FormPreview,
-        out: &Path,
-    ) -> Result<()> {
+    ) -> Result<Self> {
         let raw = rewrite_resource_streams(self.frx[WRAPPER..].to_vec(), &changes)?;
         if raw.len() as u64 > MAX_FILE - WRAPPER as u64 {
             return Err(Error::format("FRX output too large"));
@@ -1082,17 +1163,17 @@ impl LayoutSession {
         let mut frx = self.frx[..WRAPPER].to_vec();
         frx[4..8].copy_from_slice(&(raw.len() as u32).to_le_bytes());
         frx.extend(raw);
-        let (_, mut verified) = pair(text, &frx, &self.filename)?;
-        let after = preview_frame(
-            frame,
-            &read_stream(&mut verified, Path::new("/f"))?,
-            &read_stream(&mut verified, Path::new("/o"))?,
-        )?;
-        if &after != expected {
-            return Err(Error::format("saved layout differs from staged edits"));
+        let stage = Self::new(self.frm.clone(), frx, self.filename.clone(), self.code_page)?;
+        if stage.preview() != expected || stage.structural != self.structural {
+            return Err(Error::format("staged layout differs from expected edits"));
         }
+        Ok(stage)
+    }
+
+    /// Save this verified snapshot into a directory that must not yet exist.
+    pub fn write_new(&self, out: &Path) -> Result<()> {
         fs::create_dir(out)?;
-        rebuild::write_output(&out.join(&self.filename), &frx)?;
+        rebuild::write_output(&out.join(&self.filename), &self.frx)?;
         rebuild::write_output(&out.join(format!("{}.frm", self.preview.name)), &self.frm)?;
         Ok(())
     }
