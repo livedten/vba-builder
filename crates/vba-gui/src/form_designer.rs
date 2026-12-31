@@ -2,6 +2,7 @@
 use crate::operations::Language;
 use eframe::egui::{self, Color32, RichText};
 use std::{
+    collections::{BTreeSet, VecDeque},
     path::PathBuf,
     sync::{
         Arc,
@@ -38,6 +39,164 @@ fn pending(model: &FormPreview, original: &FormPreview) -> Vec<GeometryEdit> {
         .collect()
 }
 
+// Store only geometry, not control captions, values or source data.
+type Snapshot = Vec<GeometryEdit>;
+fn snapshot(model: &FormPreview) -> Snapshot {
+    model
+        .controls
+        .iter()
+        .enumerate()
+        .filter_map(|(index, c)| {
+            editable(c).then_some(GeometryEdit {
+                index,
+                position: c.position?,
+                size: c.size?,
+            })
+        })
+        .collect()
+}
+fn restore(model: &mut FormPreview, geometry: &Snapshot) {
+    for edit in geometry {
+        if let Some(c) = model.controls.get_mut(edit.index).filter(|c| editable(c)) {
+            c.position = Some(edit.position);
+            c.size = Some(edit.size);
+        }
+    }
+}
+#[derive(Default)]
+struct History {
+    undo: VecDeque<Snapshot>,
+    redo: VecDeque<Snapshot>,
+}
+impl History {
+    fn record(&mut self, before: Snapshot) {
+        if self.undo.len() == 100 {
+            self.undo.pop_front();
+        }
+        self.undo.push_back(before);
+        self.redo.clear();
+    }
+    fn undo(&mut self, model: &mut FormPreview) -> bool {
+        if let Some(before) = self.undo.pop_back() {
+            self.redo.push_back(snapshot(model));
+            restore(model, &before);
+            true
+        } else {
+            false
+        }
+    }
+    fn redo(&mut self, model: &mut FormPreview) -> bool {
+        if let Some(after) = self.redo.pop_back() {
+            self.undo.push_back(snapshot(model));
+            restore(model, &after);
+            true
+        } else {
+            false
+        }
+    }
+}
+#[derive(Clone, Copy)]
+enum Align {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    CenterX,
+    CenterY,
+    Width,
+    Height,
+}
+fn align(
+    model: &mut FormPreview,
+    anchor: usize,
+    group: &BTreeSet<usize>,
+    op: Align,
+) -> Result<bool, &'static str> {
+    let a = model
+        .controls
+        .get(anchor)
+        .filter(|c| editable(c))
+        .ok_or("Anchor is not editable")?;
+    let ap = a.position.ok_or("Missing anchor position")?;
+    let az = a.size.ok_or("Missing anchor size")?;
+    let mut changes = Vec::new();
+    for &index in group {
+        if index == anchor {
+            continue;
+        }
+        let c = model
+            .controls
+            .get(index)
+            .filter(|c| editable(c))
+            .ok_or("Group contains read-only control")?;
+        let mut p = c.position.ok_or("Missing position")?;
+        let mut z = c.size.ok_or("Missing size")?;
+        // Wide arithmetic avoids overflow for arbitrary input coordinates.
+        let right = |axis: usize| i64::from(ap[axis]) + i64::from(az[axis]) - i64::from(z[axis]);
+        let center =
+            |axis: usize| i64::from(ap[axis]) + (i64::from(az[axis]) - i64::from(z[axis])) / 2;
+        let checked = |n: i64| i32::try_from(n).map_err(|_| "Alignment exceeds coordinate range");
+        match op {
+            Align::Left => p[0] = ap[0],
+            Align::Right => p[0] = checked(right(0))?,
+            Align::Top => p[1] = ap[1],
+            Align::Bottom => p[1] = checked(right(1))?,
+            Align::CenterX => p[0] = checked(center(0))?,
+            Align::CenterY => p[1] = checked(center(1))?,
+            Align::Width => z[0] = az[0],
+            Align::Height => z[1] = az[1],
+        }
+        if !valid_geometry(p, z) {
+            return Err("Alignment exceeds geometry limits");
+        }
+        if c.position != Some(p) || c.size != Some(z) {
+            changes.push(GeometryEdit {
+                index,
+                position: p,
+                size: z,
+            });
+        }
+    }
+    let changed = !changes.is_empty();
+    restore(model, &changes);
+    Ok(changed)
+}
+fn grid_step(pt: u32) -> i32 {
+    (f64::from(pt.clamp(2, 24)) * 2540. / 72.).round() as i32
+}
+fn snap(value: f64, step: i32) -> i32 {
+    ((value / f64::from(step)).round() * f64::from(step)).round() as i32
+}
+struct DragGesture {
+    index: usize,
+    origin: [i32; 2],
+    delta: [f64; 2],
+    recorded: bool,
+}
+impl DragGesture {
+    fn new(index: usize, origin: [i32; 2]) -> Self {
+        Self {
+            index,
+            origin,
+            delta: [0.; 2],
+            recorded: false,
+        }
+    }
+    fn advance(&mut self, delta: [f64; 2], grid: Option<i32>) -> [i32; 2] {
+        for (sum, d) in self.delta.iter_mut().zip(delta) {
+            *sum += d;
+        }
+        std::array::from_fn(|i| {
+            let n = f64::from(self.origin[i]) + self.delta[i];
+            if let Some(step) = grid {
+                snap(n, step)
+            } else {
+                n.round() as i32
+            }
+        })
+    }
+}
+
 pub struct Designer {
     path: String,
     form: String,
@@ -53,6 +212,12 @@ pub struct Designer {
     save_rx: Option<Receiver<Result<(), String>>>,
     saved: bool,
     zoom: f32,
+    grid: bool,
+    snap_grid: bool,
+    grid_pt: u32,
+    group: BTreeSet<usize>,
+    history: History,
+    drag: Option<DragGesture>,
 }
 impl Default for Designer {
     fn default() -> Self {
@@ -71,6 +236,12 @@ impl Default for Designer {
             save_rx: None,
             saved: false,
             zoom: 1.0,
+            grid: true,
+            snap_grid: false,
+            grid_pt: 6,
+            group: BTreeSet::new(),
+            history: History::default(),
+            drag: None,
         }
     }
 }
@@ -190,6 +361,9 @@ impl Designer {
                 self.notice.clear();
                 self.saved = false;
                 self.selected = None;
+                self.group.clear();
+                self.history = History::default();
+                self.drag = None;
                 self.error.clear();
             }
             if ui
@@ -205,6 +379,9 @@ impl Designer {
                 self.saved = false;
                 self.error.clear();
                 self.selected = None;
+                self.group.clear();
+                self.history = History::default();
+                self.drag = None;
                 let path = PathBuf::from(&self.path);
                 let name = self.form.clone();
                 let cp = self.cp.parse::<u16>();
@@ -269,6 +446,11 @@ impl Designer {
         let Some(m) = &mut self.model else {
             return;
         };
+        // A gesture is committed on its first effective movement; releasing outside
+        // the panel must not merge a subsequent drag into the same undo entry.
+        if !ui.input(|i| i.pointer.primary_down()) {
+            self.drag = None;
+        }
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(&m.name).strong());
@@ -280,7 +462,90 @@ impl Designer {
             ui.add(egui::Slider::new(&mut self.zoom, 0.5..=2.0).text(t("Zoom", "Масштаб")));
         });
         ui.label(t("Drag supported controls, or edit geometry below. Visual style is approximate. Nested/unknown controls stay read-only.","Перетаскивайте поддерживаемые элементы или меняйте геометрию снизу. Стиль приблизительный. Вложенные/неизвестные элементы только для чтения."));
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.grid, t("Grid", "Сетка"));
+            ui.add_enabled_ui(can_edit, |ui| {
+                ui.checkbox(
+                    &mut self.snap_grid,
+                    t("Snap when dragging", "Привязка при перетаскивании"),
+                );
+            });
+            ui.add(
+                egui::DragValue::new(&mut self.grid_pt)
+                    .range(2..=24)
+                    .suffix(" pt"),
+            );
+        });
         if let Some(s) = &self.session {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        can_edit && !self.history.undo.is_empty(),
+                        egui::Button::new(t("Undo", "Отменить")),
+                    )
+                    .clicked()
+                    && self.history.undo(m)
+                {
+                    self.saved = false;
+                    self.drag = None;
+                }
+                if ui
+                    .add_enabled(
+                        can_edit && !self.history.redo.is_empty(),
+                        egui::Button::new(t("Redo", "Повторить")),
+                    )
+                    .clicked()
+                    && self.history.redo(m)
+                {
+                    self.saved = false;
+                    self.drag = None;
+                }
+                if ui
+                    .add_enabled(
+                        !self.group.is_empty(),
+                        egui::Button::new(t("Clear group", "Очистить группу")),
+                    )
+                    .clicked()
+                {
+                    self.group.clear();
+                }
+            });
+            ui.label(t(
+                "Select an anchor; check other controls in the component list to align them.",
+                "Выберите опорный элемент, отметьте остальные в списке компонентов.",
+            ));
+            let anchor = self
+                .selected
+                .filter(|i| m.controls.get(*i).is_some_and(editable));
+            let allow_align =
+                can_edit && anchor.is_some_and(|a| self.group.iter().any(|i| *i != a));
+            ui.add_enabled_ui(allow_align, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (op, name) in [
+                        (Align::Left, t("Left", "Слева")),
+                        (Align::Right, t("Right", "Справа")),
+                        (Align::Top, t("Top", "Сверху")),
+                        (Align::Bottom, t("Bottom", "Снизу")),
+                        (Align::CenterX, t("Center X", "Центр X")),
+                        (Align::CenterY, t("Center Y", "Центр Y")),
+                        (Align::Width, t("Same width", "Равная ширина")),
+                        (Align::Height, t("Same height", "Равная высота")),
+                    ] {
+                        if let (true, Some(a)) = (ui.button(name).clicked(), anchor) {
+                            let before = snapshot(m);
+                            match align(m, a, &self.group, op) {
+                                Ok(true) => {
+                                    self.history.record(before);
+                                    self.saved = false;
+                                    self.error.clear();
+                                }
+                                Ok(false) => {}
+                                Err(e) => self.error = e.into(),
+                            }
+                        }
+                    }
+                });
+            });
             let edits = pending(m, s.preview());
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!(
@@ -295,23 +560,31 @@ impl Designer {
                     )
                     .clicked()
                 {
+                    self.history.record(snapshot(m));
                     *m = s.preview().clone();
+                    self.drag = None;
                     self.saved = false;
                 }
             });
             let edits = pending(m, s.preview());
             ui.horizontal(|ui| {
                 ui.label(t("New folder", "Новая папка"));
-                ui.add_enabled(
-                    !saving,
-                    egui::TextEdit::singleline(&mut self.output)
-                        .desired_width((ui.available_width() - 100.).max(60.)),
-                );
+                if ui
+                    .add_enabled(
+                        !saving,
+                        egui::TextEdit::singleline(&mut self.output)
+                            .desired_width((ui.available_width() - 100.).max(60.)),
+                    )
+                    .changed()
+                {
+                    self.saved = false;
+                }
                 if ui
                     .add_enabled(!saving, egui::Button::new(t("Parent…", "Родитель…")))
                     .clicked()
                 {
                     if let Some(parent) = rfd::FileDialog::new().pick_folder() {
+                        self.saved = false;
                         self.output = parent
                             .join(format!("{}-edited", m.name))
                             .to_string_lossy()
@@ -351,6 +624,8 @@ impl Designer {
         let width = (m.client_twips[0] as f32 / 15.).max(1.);
         let height = (m.client_twips[1] as f32 / 15.).max(1.);
         let scale = self.zoom.min(2000. / width).min(2000. / height);
+        let before_canvas = snapshot(m);
+        let mut record_drag = false;
         egui::ScrollArea::both()
             .id_salt("form_canvas")
             .max_height(380.)
@@ -374,6 +649,26 @@ impl Designer {
                     egui::FontId::proportional(14.),
                     Color32::WHITE,
                 );
+                let factor = 96. / 2540. * scale;
+                if self.grid && grid_step(self.grid_pt) as f32 * factor >= 4. {
+                    let step = grid_step(self.grid_pt) as f32 * factor;
+                    let grid_painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
+                    let stroke = egui::Stroke::new(0.5_f32, Color32::from_rgb(196, 204, 216));
+                    for i in 1..=((body.width() / step) as usize).min(500) {
+                        let x = body.left() + i as f32 * step;
+                        grid_painter.line_segment(
+                            [egui::pos2(x, body.top()), egui::pos2(x, body.bottom())],
+                            stroke,
+                        );
+                    }
+                    for i in 1..=((body.height() / step) as usize).min(500) {
+                        let y = body.top() + i as f32 * step;
+                        grid_painter.line_segment(
+                            [egui::pos2(body.left(), y), egui::pos2(body.right(), y)],
+                            stroke,
+                        );
+                    }
+                }
                 for (i, c) in m.controls.iter_mut().enumerate() {
                     let (Some(pos), Some(size)) = (c.position, c.size) else {
                         continue;
@@ -381,7 +676,6 @@ impl Designer {
                     if c.depth != 0 {
                         continue;
                     }
-                    let factor = 96. / 2540. * scale;
                     let cr = egui::Rect::from_min_size(
                         body.min + egui::vec2(pos[0] as f32, pos[1] as f32) * factor,
                         egui::vec2(size[0] as f32, size[1] as f32) * factor,
@@ -403,14 +697,23 @@ impl Designer {
                         self.selected = Some(i);
                     }
                     if resp.dragged() && can_edit && self.save_rx.is_none() && editable(c) {
-                        let d = resp.drag_delta() / factor;
-                        let next = [
-                            pos[0].saturating_add(d.x.round() as i32),
-                            pos[1].saturating_add(d.y.round() as i32),
-                        ];
-                        if valid_geometry(next, size) {
-                            c.position = Some(next);
-                            self.saved = false;
+                        if resp.drag_started() || self.drag.as_ref().is_none_or(|d| d.index != i) {
+                            self.drag = Some(DragGesture::new(i, pos));
+                        }
+                        if let Some(gesture) = &mut self.drag {
+                            let d = resp.drag_delta() / factor;
+                            let next = gesture.advance(
+                                [f64::from(d.x), f64::from(d.y)],
+                                self.snap_grid.then(|| grid_step(self.grid_pt)),
+                            );
+                            if next != pos && valid_geometry(next, size) {
+                                c.position = Some(next);
+                                if !gesture.recorded {
+                                    record_drag = true;
+                                    gesture.recorded = true;
+                                }
+                                self.saved = false;
+                            }
                         }
                     }
                     let p = painter.with_clip_rect(cr.intersect(painter.clip_rect()));
@@ -421,7 +724,7 @@ impl Designer {
                         _ => Color32::from_rgb(209, 217, 228),
                     };
                     p.rect_filled(cr, if label { 0. } else { 3. }, fill);
-                    if !label || self.selected == Some(i) {
+                    if !label || self.selected == Some(i) || self.group.contains(&i) {
                         p.rect_stroke(
                             cr,
                             3.,
@@ -433,6 +736,8 @@ impl Designer {
                                 },
                                 if self.selected == Some(i) {
                                     Color32::from_rgb(25, 92, 198)
+                                } else if self.group.contains(&i) {
+                                    Color32::from_rgb(30, 134, 108)
                                 } else {
                                     Color32::GRAY
                                 },
@@ -468,6 +773,11 @@ impl Designer {
                     }
                 }
             });
+        if record_drag {
+            self.history.record(before_canvas);
+        }
+        let before_properties = snapshot(m);
+        let mut record_property = false;
         ui.columns(2, |cols| {
             cols[0].heading(t("Controls", "Компоненты"));
             egui::ScrollArea::vertical()
@@ -475,21 +785,40 @@ impl Designer {
                 .max_height(240.)
                 .show(&mut cols[0], |ui| {
                     for (i, c) in m.controls.iter().enumerate() {
-                        if ui
-                            .selectable_label(
-                                self.selected == Some(i),
-                                format!(
-                                    "{}{}  [{}]{}",
-                                    "  ".repeat(usize::from(c.depth.min(8))),
-                                    c.name,
-                                    c.kind(),
-                                    if c.size.is_none() { " *" } else { "" }
-                                ),
-                            )
-                            .clicked()
-                        {
-                            self.selected = Some(i);
-                        }
+                        ui.horizontal(|ui| {
+                            if can_edit && editable(c) {
+                                let mut checked = self.group.contains(&i);
+                                if ui
+                                    .checkbox(&mut checked, "")
+                                    .on_hover_text(t(
+                                        "Include in alignment group",
+                                        "Включить в группу выравнивания",
+                                    ))
+                                    .changed()
+                                {
+                                    if checked {
+                                        self.group.insert(i);
+                                    } else {
+                                        self.group.remove(&i);
+                                    }
+                                }
+                            }
+                            if ui
+                                .selectable_label(
+                                    self.selected == Some(i),
+                                    format!(
+                                        "{}{}  [{}]{}",
+                                        "  ".repeat(usize::from(c.depth.min(8))),
+                                        c.name,
+                                        c.kind(),
+                                        if c.size.is_none() { " *" } else { "" }
+                                    ),
+                                )
+                                .clicked()
+                            {
+                                self.selected = Some(i);
+                            }
+                        });
                     }
                 });
             cols[1].heading(t("Properties", "Свойства"));
@@ -530,6 +859,7 @@ impl Designer {
                     {
                         c.position = Some([values[0], values[1]]);
                         c.size = Some([values[2], values[3]]);
+                        record_property = true;
                         self.saved = false;
                     }
                     if !edit_enabled {
@@ -546,12 +876,120 @@ impl Designer {
                 cols[1].label(t("Select a control", "Выберите элемент"));
             }
         });
+        if record_property {
+            self.history.record(before_properties);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn demo() -> FormPreview {
+        let control = |name: &str, position, size, depth| vba_core::form_preview::Control {
+            name: name.into(),
+            class_index: 17,
+            depth,
+            position: Some(position),
+            size: Some(size),
+            caption: Some("Пример".into()),
+            value: None,
+            detail_warning: None,
+        };
+        FormPreview {
+            name: "Demo".into(),
+            caption: "Demo".into(),
+            client_twips: [4800, 3000],
+            controls: vec![
+                control("Anchor", [100, 200], [600, 400], 0),
+                control("Target", [1000, 1200], [200, 100], 0),
+                control("Nested", [900, 800], [100, 100], 1),
+                control("Other", [400, 500], [300, 250], 0),
+            ],
+        }
+    }
+
+    #[test]
+    fn alignment_operations_are_exact_and_keep_other_properties() {
+        let base = demo();
+        let group = BTreeSet::from([0, 1]);
+        for (op, p, z) in [
+            (Align::Left, [100, 1200], [200, 100]),
+            (Align::Right, [500, 1200], [200, 100]),
+            (Align::Top, [1000, 200], [200, 100]),
+            (Align::Bottom, [1000, 500], [200, 100]),
+            (Align::CenterX, [300, 1200], [200, 100]),
+            (Align::CenterY, [1000, 350], [200, 100]),
+            (Align::Width, [1000, 1200], [600, 100]),
+            (Align::Height, [1000, 1200], [200, 400]),
+        ] {
+            let mut m = base.clone();
+            assert!(align(&mut m, 0, &group, op).unwrap());
+            let mut expected = base.clone();
+            expected.controls[1].position = Some(p);
+            expected.controls[1].size = Some(z);
+            assert_eq!(m, expected);
+            assert!(!align(&mut m, 0, &group, op).unwrap());
+            assert_eq!(pending(&m, &base).len(), 1);
+        }
+    }
+
+    #[test]
+    fn alignment_rejects_whole_group_before_changing_anything() {
+        let mut m = demo();
+        let before = m.clone();
+        assert!(align(&mut m, 0, &BTreeSet::from([1, 2]), Align::Left).is_err());
+        assert_eq!(m, before);
+        assert!(align(&mut m, 2, &BTreeSet::from([1]), Align::Left).is_err());
+        assert!(align(&mut m, 0, &BTreeSet::from([1, 99]), Align::Left).is_err());
+        m.controls[0].position = Some([i32::MAX, 0]);
+        let before = m.clone();
+        assert!(align(&mut m, 0, &BTreeSet::from([1, 3]), Align::Right).is_err());
+        assert_eq!(m, before);
+    }
+
+    #[test]
+    fn history_undo_redo_and_branch_are_geometry_only() {
+        let mut m = demo();
+        let original = m.clone();
+        let mut history = History::default();
+        let before = snapshot(&m);
+        align(&mut m, 0, &BTreeSet::from([1, 3]), Align::Left).unwrap();
+        history.record(before);
+        let aligned = m.clone();
+        assert!(history.undo(&mut m));
+        assert_eq!(m, original);
+        assert!(pending(&m, &original).is_empty());
+        assert!(history.redo(&mut m));
+        assert_eq!(m, aligned);
+        assert!(history.undo(&mut m));
+        history.record(snapshot(&m));
+        m.controls[1].size = Some([800, 900]);
+        assert!(!history.redo(&mut m));
+        assert!(history.undo(&mut m));
+        assert_eq!(m, original);
+        for _ in 0..110 {
+            history.record(snapshot(&m));
+        }
+        assert_eq!(history.undo.len(), 100);
+    }
+
+    #[test]
+    fn snap_accumulates_small_drag_movements_without_rounding_drift() {
+        let mut d = DragGesture::new(0, [0, 0]);
+        for _ in 0..4 {
+            assert_eq!(d.advance([10., -10.], Some(100)), [0, 0]);
+        }
+        assert_eq!(d.advance([10., -10.], Some(100)), [100, -100]);
+        assert_eq!(d.advance([60., -60.], Some(100)), [100, -100]);
+        assert_eq!(d.advance([-110., 110.], Some(100)), [0, 0]);
+        let mut raw = DragGesture::new(0, [0, 0]);
+        assert_eq!(raw.advance([0.3, -0.3], None), [0, 0]);
+        assert_eq!(raw.advance([0.3, -0.3], None), [1, -1]);
+        assert_eq!(grid_step(6), 212);
+        assert_eq!(snap(-318., 212), -424);
+    }
+
     #[test]
     fn read_only_preview_renders_bilingual() {
         let ctx = egui::Context::default();

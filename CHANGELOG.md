@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.9-alpha.1 — 2026-12-31
+
+- Focus Form Designer: optional grid and drag snapping, anchor-based group alignment and equal dimensions, bounded geometry-only undo/redo history, and fractional pointer movement accumulation. Group edits are validated atomically; the verified new-pair writer is unchanged.
+
 ## 0.9.8-alpha.1 — 2026-12-31
 
 - Experimental Focus geometry editor: drag supported root controls, edit Left/Top/Width/Height, reset staged changes and save a new adjacent FRM/FRX pair. Validated byte-field edits, full preview reparse and unrelated resource verification; no host acceptance claimed.
