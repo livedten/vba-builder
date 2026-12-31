@@ -1,11 +1,42 @@
-//! Focus read-only form preview; never creates a native ActiveX control.
+//! Focus form geometry editor; never creates a native ActiveX control.
 use crate::operations::Language;
 use eframe::egui::{self, Color32, RichText};
 use std::{
     path::PathBuf,
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, TryRecvError},
+    },
 };
-use vba_core::form_preview::FormPreview;
+use vba_core::{
+    form_preview::{FormPreview, GeometryEdit, editable, valid_geometry},
+    vbeform::LayoutSession,
+};
+
+struct Loaded {
+    model: FormPreview,
+    session: Option<Arc<LayoutSession>>,
+    notice: String,
+}
+
+fn pending(model: &FormPreview, original: &FormPreview) -> Vec<GeometryEdit> {
+    model
+        .controls
+        .iter()
+        .zip(&original.controls)
+        .enumerate()
+        .filter_map(|(index, (c, old))| {
+            if !editable(old) || (c.position == old.position && c.size == old.size) {
+                return None;
+            }
+            Some(GeometryEdit {
+                index,
+                position: c.position?,
+                size: c.size?,
+            })
+        })
+        .collect()
+}
 
 pub struct Designer {
     path: String,
@@ -15,7 +46,12 @@ pub struct Designer {
     model: Option<FormPreview>,
     selected: Option<usize>,
     error: String,
-    rx: Option<Receiver<Result<FormPreview, String>>>,
+    rx: Option<Receiver<Result<Loaded, String>>>,
+    session: Option<Arc<LayoutSession>>,
+    notice: String,
+    output: String,
+    save_rx: Option<Receiver<Result<(), String>>>,
+    saved: bool,
     zoom: f32,
 }
 impl Default for Designer {
@@ -29,6 +65,11 @@ impl Default for Designer {
             selected: None,
             error: String::new(),
             rx: None,
+            session: None,
+            notice: String::new(),
+            output: String::new(),
+            save_rx: None,
+            saved: false,
             zoom: 1.0,
         }
     }
@@ -42,7 +83,9 @@ impl Designer {
                     self.rx = None;
                     match result {
                         Ok(m) => {
-                            self.model = Some(m);
+                            self.model = Some(m.model);
+                            self.session = m.session;
+                            self.notice = m.notice;
                             self.selected = None;
                         }
                         Err(e) => self.error = e,
@@ -57,12 +100,36 @@ impl Designer {
                     .request_repaint_after(std::time::Duration::from_millis(100)),
             }
         }
+        if let Some(rx) = &self.save_rx {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.save_rx = None;
+                    match result {
+                        Ok(()) => self.saved = true,
+                        Err(e) => self.error = e,
+                    }
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.save_rx = None;
+                    self.error = "Save worker disconnected".into();
+                }
+                Err(TryRecvError::Empty) => ui
+                    .ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100)),
+            }
+        }
+        let dirty = self
+            .model
+            .as_ref()
+            .zip(self.session.as_ref())
+            .is_some_and(|(m, s)| !pending(m, s.preview()).is_empty());
+        let saving = self.save_rx.is_some();
         ui.heading(t("Form Designer", "Конструктор форм"));
         ui.label(t(
-            "Static preview · read-only · no VBA execution",
-            "Статический предпросмотр · только чтение · без VBA",
+            "Experimental geometry editor · new FRM/FRX only · no VBA execution",
+            "Экспериментальный редактор геометрии · новая пара FRM/FRX · без VBA",
         ));
-        ui.add_enabled_ui(self.rx.is_none(), |ui| {
+        ui.add_enabled_ui(self.rx.is_none() && !dirty && !saving, |ui| {
             let prev = (
                 self.path.clone(),
                 self.form.clone(),
@@ -119,6 +186,9 @@ impl Designer {
                 )
             {
                 self.model = None;
+                self.session = None;
+                self.notice.clear();
+                self.saved = false;
                 self.selected = None;
                 self.error.clear();
             }
@@ -130,6 +200,9 @@ impl Designer {
                 .clicked()
             {
                 self.model = None;
+                self.session = None;
+                self.notice.clear();
+                self.saved = false;
                 self.error.clear();
                 self.selected = None;
                 let path = PathBuf::from(&self.path);
@@ -140,11 +213,37 @@ impl Designer {
                 match std::thread::Builder::new().spawn(move || {
                     let result = if pair {
                         cp.map_err(|e| e.to_string()).and_then(|cp| {
-                            vba_core::vbeform::preview_pair(&path, &path.with_extension("frx"), cp)
-                                .map_err(|e| e.to_string())
+                            let frx = path.with_extension("frx");
+                            match LayoutSession::from_pair(&path, &frx, cp) {
+                                Ok(s) => Ok(Loaded {
+                                    model: s.preview().clone(),
+                                    session: Some(Arc::new(s)),
+                                    notice: String::new(),
+                                }),
+                                Err(e) => vba_core::vbeform::preview_pair(&path, &frx, cp)
+                                    .map(|model| Loaded {
+                                        model,
+                                        session: None,
+                                        notice: e.to_string(),
+                                    })
+                                    .map_err(|e| e.to_string()),
+                            }
                         })
                     } else {
-                        vba_core::vbeform::preview_project(&path, &name).map_err(|e| e.to_string())
+                        match LayoutSession::from_project(&path, &name) {
+                            Ok(s) => Ok(Loaded {
+                                model: s.preview().clone(),
+                                session: Some(Arc::new(s)),
+                                notice: String::new(),
+                            }),
+                            Err(e) => vba_core::vbeform::preview_project(&path, &name)
+                                .map(|model| Loaded {
+                                    model,
+                                    session: None,
+                                    notice: e.to_string(),
+                                })
+                                .map_err(|e| e.to_string()),
+                        }
                     };
                     let _ = tx.send(result);
                 }) {
@@ -159,7 +258,15 @@ impl Designer {
         if !self.error.is_empty() {
             ui.colored_label(Color32::LIGHT_RED, &self.error);
         }
-        let Some(m) = &self.model else {
+        if !self.notice.is_empty() {
+            ui.label(format!(
+                "{}: {}",
+                t("Read-only", "Только чтение"),
+                self.notice
+            ));
+        }
+        let can_edit = self.session.is_some() && !saving;
+        let Some(m) = &mut self.model else {
             return;
         };
         ui.separator();
@@ -172,7 +279,75 @@ impl Designer {
             ));
             ui.add(egui::Slider::new(&mut self.zoom, 0.5..=2.0).text(t("Zoom", "Масштаб")));
         });
-        ui.label(t("Approximate visual style; actual saved positions and sizes only. Nested/unknown controls are listed, not drawn.","Стиль приблизительный; координаты и размеры из файла. Вложенные/неизвестные элементы только в списке."));
+        ui.label(t("Drag supported controls, or edit geometry below. Visual style is approximate. Nested/unknown controls stay read-only.","Перетаскивайте поддерживаемые элементы или меняйте геометрию снизу. Стиль приблизительный. Вложенные/неизвестные элементы только для чтения."));
+        if let Some(s) = &self.session {
+            let edits = pending(m, s.preview());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "{}: {}",
+                    t("Changed controls", "Изменено элементов"),
+                    edits.len()
+                ));
+                if ui
+                    .add_enabled(
+                        !saving && !edits.is_empty(),
+                        egui::Button::new(t("Reset all", "Сбросить всё")),
+                    )
+                    .clicked()
+                {
+                    *m = s.preview().clone();
+                    self.saved = false;
+                }
+            });
+            let edits = pending(m, s.preview());
+            ui.horizontal(|ui| {
+                ui.label(t("New folder", "Новая папка"));
+                ui.add_enabled(
+                    !saving,
+                    egui::TextEdit::singleline(&mut self.output)
+                        .desired_width((ui.available_width() - 100.).max(60.)),
+                );
+                if ui
+                    .add_enabled(!saving, egui::Button::new(t("Parent…", "Родитель…")))
+                    .clicked()
+                {
+                    if let Some(parent) = rfd::FileDialog::new().pick_folder() {
+                        self.output = parent
+                            .join(format!("{}-edited", m.name))
+                            .to_string_lossy()
+                            .into_owned();
+                    }
+                }
+            });
+            if ui
+                .add_enabled(
+                    !saving && !edits.is_empty() && !self.output.trim().is_empty(),
+                    egui::Button::new(t("Save new FRM + FRX", "Сохранить новые FRM + FRX")),
+                )
+                .clicked()
+            {
+                let source = Arc::clone(s);
+                let out = PathBuf::from(&self.output);
+                let (tx, rx) = mpsc::channel();
+                self.error.clear();
+                self.saved = false;
+                match std::thread::Builder::new().spawn(move || {
+                    let _ = tx.send(source.save(&edits, &out).map_err(|e| e.to_string()));
+                }) {
+                    Ok(_) => self.save_rx = Some(rx),
+                    Err(e) => self.error = e.to_string(),
+                }
+            }
+            if saving || self.save_rx.is_some() {
+                ui.spinner();
+            }
+            if self.saved {
+                ui.label(t(
+                    "New pair saved. Original preserved. Host testing required.",
+                    "Новая пара сохранена. Оригинал сохранён. Требуется проверка в VBA-хосте.",
+                ));
+            }
+        }
         let width = (m.client_twips[0] as f32 / 15.).max(1.);
         let height = (m.client_twips[1] as f32 / 15.).max(1.);
         let scale = self.zoom.min(2000. / width).min(2000. / height);
@@ -199,7 +374,7 @@ impl Designer {
                     egui::FontId::proportional(14.),
                     Color32::WHITE,
                 );
-                for (i, c) in m.controls.iter().enumerate() {
+                for (i, c) in m.controls.iter_mut().enumerate() {
                     let (Some(pos), Some(size)) = (c.position, c.size) else {
                         continue;
                     };
@@ -218,10 +393,25 @@ impl Designer {
                     let resp = ui.interact(
                         cr,
                         ui.id().with(("preview_control", i)),
-                        egui::Sense::click(),
+                        if can_edit && self.save_rx.is_none() && editable(c) {
+                            egui::Sense::click_and_drag()
+                        } else {
+                            egui::Sense::click()
+                        },
                     );
-                    if resp.clicked() {
+                    if resp.clicked() || resp.dragged() {
                         self.selected = Some(i);
+                    }
+                    if resp.dragged() && can_edit && self.save_rx.is_none() && editable(c) {
+                        let d = resp.drag_delta() / factor;
+                        let next = [
+                            pos[0].saturating_add(d.x.round() as i32),
+                            pos[1].saturating_add(d.y.round() as i32),
+                        ];
+                        if valid_geometry(next, size) {
+                            c.position = Some(next);
+                            self.saved = false;
+                        }
                     }
                     let p = painter.with_clip_rect(cr.intersect(painter.clip_rect()));
                     let label = c.kind() == "Label";
@@ -303,22 +493,48 @@ impl Designer {
                     }
                 });
             cols[1].heading(t("Properties", "Свойства"));
-            if let Some(c) = self.selected.and_then(|i| m.controls.get(i)) {
+            if let Some(c) = self.selected.and_then(|i| m.controls.get_mut(i)) {
                 cols[1].label(format!("Name: {}", c.name));
                 cols[1].label(format!("Type: {}", c.kind()));
-                if let Some([x, y]) = c.position {
-                    cols[1].label(format!(
-                        "Left / Top: {:.1} / {:.1} pt",
-                        x as f32 * 72. / 2540.,
-                        y as f32 * 72. / 2540.
-                    ));
-                }
-                if let Some([w, h]) = c.size {
-                    cols[1].label(format!(
-                        "Width / Height: {:.1} / {:.1} pt",
-                        w as f32 * 72. / 2540.,
-                        h as f32 * 72. / 2540.
-                    ));
+                let edit_enabled = can_edit && self.save_rx.is_none() && editable(c);
+                if let (Some(pos), Some(size)) = (c.position, c.size) {
+                    let mut values = [pos[0], pos[1], size[0], size[1]];
+                    let original = values;
+                    cols[1].add_enabled_ui(edit_enabled, |ui| {
+                        for (i, label) in ["Left", "Top", "Width", "Height"].into_iter().enumerate()
+                        {
+                            let mut pt = f64::from(values[i]) * 72. / 2540.;
+                            ui.horizontal(|ui| {
+                                ui.label(label);
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut pt)
+                                            .speed(0.5)
+                                            .max_decimals(2)
+                                            .suffix(" pt")
+                                            .range(if i < 2 {
+                                                -28346.0..=28346.0
+                                            } else {
+                                                0.03..=28346.0
+                                            }),
+                                    )
+                                    .changed()
+                                {
+                                    values[i] = (pt * 2540. / 72.).round() as i32;
+                                }
+                            });
+                        }
+                    });
+                    if values != original
+                        && valid_geometry([values[0], values[1]], [values[2], values[3]])
+                    {
+                        c.position = Some([values[0], values[1]]);
+                        c.size = Some([values[2], values[3]]);
+                        self.saved = false;
+                    }
+                    if !edit_enabled {
+                        cols[1].label(t("Read-only geometry", "Геометрия только для чтения"));
+                    }
                 }
                 if let Some(caption) = &c.caption {
                     cols[1].label(format!("Caption: {caption}"));

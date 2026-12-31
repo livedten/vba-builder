@@ -2206,6 +2206,39 @@ fn preview_native_pair_matches_project_and_keeps_bytes() {
     let frx = dir.join("Dialog.frx");
     let pair_before = (fs::read(&frm).unwrap(), fs::read(&frx).unwrap());
     assert_eq!(vbeform::preview_pair(&frm, &frx, 1251).unwrap(), p);
+    let edit = vba_core::form_preview::GeometryEdit {
+        index: 0,
+        position: [400, 500],
+        size: [1700, 700],
+    };
+    let mut expected = p.clone();
+    expected.controls[0].position = Some(edit.position);
+    expected.controls[0].size = Some(edit.size);
+    for (name, session) in [
+        (
+            "edited-pair",
+            vbeform::LayoutSession::from_pair(&frm, &frx, 1251).unwrap(),
+        ),
+        (
+            "edited-project",
+            vbeform::LayoutSession::from_project(&input, "Dialog").unwrap(),
+        ),
+    ] {
+        let out = temp.0.join(name);
+        assert_eq!(session.preview(), &p);
+        assert!(session.save(&[], &out).is_err());
+        assert!(!out.exists());
+        session.save(std::slice::from_ref(&edit), &out).unwrap();
+        assert_eq!(fs::read(out.join("Dialog.frm")).unwrap(), pair_before.0);
+        assert_eq!(
+            vbeform::preview_pair(&out.join("Dialog.frm"), &out.join("Dialog.frx"), 1251).unwrap(),
+            expected
+        );
+        let saved = fs::read(out.join("Dialog.frx")).unwrap();
+        assert!(session.save(std::slice::from_ref(&edit), &out).is_err());
+        assert_eq!(fs::read(out.join("Dialog.frx")).unwrap(), saved);
+    }
+
     assert_eq!(fs::read(&input).unwrap(), before);
     assert_eq!(
         (fs::read(&frm).unwrap(), fs::read(&frx).unwrap()),

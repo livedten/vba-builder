@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.8-alpha.1 — 2026-12-31
+
+- Experimental Focus geometry editor: drag supported root controls, edit Left/Top/Width/Height, reset staged changes and save a new adjacent FRM/FRX pair. Validated byte-field edits, full preview reparse and unrelated resource verification; no host acceptance claimed.
+
 ## 0.9.7-alpha.1 — 2026-12-31
 
 - Experimental read-only Focus Form Designer for standalone projects and adjacent FRM/FRX pairs: saved site names, positions, types, supported control dimensions and captions. No VBA/ActiveX execution. Unsupported records are explicitly identified; rendering is approximate.

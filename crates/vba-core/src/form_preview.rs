@@ -1,5 +1,5 @@
-//! Read-only subset of MS-OFORMS 2.2.10 (sites), 2.2.1, 2.2.4 and 2.2.5.
-//! No COM, picture decoding, macro execution or modification of designer streams.
+//! Bounded layout subset of MS-OFORMS 2.2.10 (sites), 2.2.1, 2.2.4 and 2.2.5.
+//! No COM, picture decoding or macro execution. Layout edits target verified fields only.
 use crate::{Error, Result};
 const MAX_SITES: usize = 2048;
 
@@ -212,7 +212,8 @@ fn fields(r: &mut Read<'_>, mask: u64, layout: &[(usize, usize)]) -> Result<[u32
     Ok(values)
 }
 
-fn site(data: &mut Read<'_>, depth: u8) -> Result<(Control, usize)> {
+fn site(data: &mut Read<'_>, depth: u8) -> Result<(Control, usize, Option<usize>)> {
+    let start = data.pos + 4;
     let mut r = data.record(0)?;
     let mask = u64::from(r.u32()?);
     if mask & !0x7bff != 0 {
@@ -245,6 +246,7 @@ fn site(data: &mut Read<'_>, depth: u8) -> Result<(Control, usize)> {
     if has(mask, 1) {
         r.string(v[1])?;
     }
+    let pos_offset = has(mask, 8).then_some(start + r.pos);
     let position = if has(mask, 8) { Some(r.point()?) } else { None };
     for (bit, len) in v.iter().enumerate().take(15).skip(11) {
         if has(mask, bit) {
@@ -265,10 +267,12 @@ fn site(data: &mut Read<'_>, depth: u8) -> Result<(Control, usize)> {
             detail_warning: None,
         },
         v[5] as usize,
+        pos_offset,
     ))
 }
 
-fn details(c: &mut Control, bytes: &[u8]) -> Result<()> {
+fn details(c: &mut Control, bytes: &[u8]) -> Result<usize> {
+    let mut offset = None;
     let mut source = Read::new(bytes);
     let mut r = source.record(0x0200)?;
     if c.class_index == 17 || c.class_index == 21 {
@@ -309,6 +313,7 @@ fn details(c: &mut Control, bytes: &[u8]) -> Result<()> {
             c.caption = Some(r.string(v[3])?);
         }
         if has(mask, 5) {
+            offset = Some(4 + r.pos);
             c.size = Some(r.point()?);
         }
     } else if matches!(c.class_index, 15 | 23..=28) {
@@ -352,6 +357,7 @@ fn details(c: &mut Control, bytes: &[u8]) -> Result<()> {
             ],
         )?;
         if has(mask, 8) {
+            offset = Some(4 + r.pos);
             c.size = Some(r.point()?);
         }
         // Do not display persisted password values.
@@ -374,10 +380,16 @@ fn details(c: &mut Control, bytes: &[u8]) -> Result<()> {
     if c.size.is_none_or(|s| s[0] <= 0 || s[1] <= 0) {
         return Err(Error::format("missing or invalid control size"));
     }
-    Ok(())
+    offset.ok_or_else(|| Error::format("missing size field"))
 }
 
-pub(crate) fn controls(f: &[u8], o: &[u8]) -> Result<Vec<Control>> {
+#[derive(Clone, Copy, Debug)]
+struct GeometryOffsets {
+    position: Option<usize>,
+    size: Option<usize>,
+}
+
+fn layout(f: &[u8], o: &[u8]) -> Result<Vec<(Control, GeometryOffsets)>> {
     let mut root = Read::new(f);
     let mut form = root.record(0x0400)?;
     let mask = u64::from(form.u32()?);
@@ -413,6 +425,7 @@ pub(crate) fn controls(f: &[u8], o: &[u8]) -> Result<Vec<Control>> {
         return Err(Error::format("form site limit"));
     }
     let n = root.u32()? as usize;
+    let site_base = root.pos;
     let mut sites = Read::new(root.take(n)?);
     let mut depths = Vec::with_capacity(count);
     while depths.len() < count {
@@ -432,21 +445,120 @@ pub(crate) fn controls(f: &[u8], o: &[u8]) -> Result<Vec<Control>> {
     let mut objects = Read::new(o);
     let mut controls = Vec::with_capacity(count);
     for depth in depths {
-        let (mut c, n) = site(&mut sites, depth)?;
+        let (mut c, n, position) = site(&mut sites, depth)?;
+        let object_base = objects.pos;
         let bytes = objects.take(n)?;
+        let mut size = None;
         if depth != 0 {
             c.detail_warning = Some("Nested control layout not supported".into());
-        } else if let Err(e) = details(&mut c, bytes) {
-            c.size = None;
-            c.caption = None;
-            c.value = None;
-            c.detail_warning = Some(e.to_string());
+        } else {
+            match details(&mut c, bytes) {
+                Ok(offset) => size = Some(object_base + offset),
+                Err(e) => {
+                    c.size = None;
+                    c.caption = None;
+                    c.value = None;
+                    c.detail_warning = Some(e.to_string());
+                }
+            }
         }
-        controls.push(c);
+        controls.push((
+            c,
+            GeometryOffsets {
+                position: position.map(|x| site_base + x),
+                size,
+            },
+        ));
     }
     sites.done()?;
     objects.done()?;
     Ok(controls)
+}
+
+pub(crate) fn controls(f: &[u8], o: &[u8]) -> Result<Vec<Control>> {
+    Ok(layout(f, o)?.into_iter().map(|(c, _)| c).collect())
+}
+
+/// Geometry values use HIMETRIC (1/100 mm). Index is zero-based in the preview.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeometryEdit {
+    pub index: usize,
+    pub position: [i32; 2],
+    pub size: [i32; 2],
+}
+
+pub fn editable(c: &Control) -> bool {
+    c.depth == 0 && c.detail_warning.is_none() && c.position.is_some() && c.size.is_some()
+}
+
+pub fn valid_geometry(position: [i32; 2], size: [i32; 2]) -> bool {
+    position
+        .iter()
+        .all(|n| (-1_000_000..=1_000_000).contains(n))
+        && size.iter().all(|n| (1..=1_000_000).contains(n))
+}
+
+fn write_point(bytes: &mut [u8], offset: usize, point: [i32; 2]) -> Result<()> {
+    let target = bytes
+        .get_mut(
+            offset
+                ..offset
+                    .checked_add(8)
+                    .ok_or_else(|| Error::format("geometry offset overflow"))?,
+        )
+        .ok_or_else(|| Error::format("geometry field out of bounds"))?;
+    target[..4].copy_from_slice(&point[0].to_le_bytes());
+    target[4..].copy_from_slice(&point[1].to_le_bytes());
+    Ok(())
+}
+
+/// Patch existing fields without changing record lengths, then compare the complete
+/// parsed control model. No unsupported or missing geometry is synthesized.
+pub(crate) fn edit_streams(
+    f: &[u8],
+    o: &[u8],
+    edits: &[GeometryEdit],
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    let parsed = layout(f, o)?;
+    let mut expected = parsed.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>();
+    let mut f_out = f.to_vec();
+    let mut o_out = o.to_vec();
+    let mut seen = std::collections::BTreeSet::new();
+    if edits.is_empty() || edits.len() > parsed.len() {
+        return Err(Error::format("no layout edits or too many edits"));
+    }
+    for edit in edits {
+        if !seen.insert(edit.index) || !valid_geometry(edit.position, edit.size) {
+            return Err(Error::format("duplicate or invalid geometry edit"));
+        }
+        let (c, offsets) = parsed
+            .get(edit.index)
+            .ok_or_else(|| Error::format("unknown control index"))?;
+        if !editable(c) {
+            return Err(Error::format("control geometry is not editable"));
+        }
+        write_point(
+            &mut f_out,
+            offsets
+                .position
+                .ok_or_else(|| Error::format("missing position offset"))?,
+            edit.position,
+        )?;
+        write_point(
+            &mut o_out,
+            offsets
+                .size
+                .ok_or_else(|| Error::format("missing size offset"))?,
+            edit.size,
+        )?;
+        expected[edit.index].position = Some(edit.position);
+        expected[edit.index].size = Some(edit.size);
+    }
+    if controls(&f_out, &o_out)? != expected {
+        return Err(Error::format("layout reparse verification failed"));
+    }
+    Ok((f_out, o_out))
 }
 
 #[cfg(test)]
@@ -539,6 +651,81 @@ mod tests {
         assert_eq!(c[1].value.as_deref(), Some("ABC"));
         assert_eq!(c[1].size, Some([1500, 500]));
         assert!(c.iter().all(|c| c.detail_warning.is_none()));
+    }
+    #[test]
+    fn geometry_edits_only_touch_explicit_fields() {
+        let (f, o) = fixture();
+        let initial = controls(&f, &o).unwrap();
+        let offsets = layout(&f, &o).unwrap()[0].1;
+        let edit = GeometryEdit {
+            index: 0,
+            position: [-123, 460],
+            size: [2200, 700],
+        };
+        let (nf, no) = edit_streams(&f, &o, std::slice::from_ref(&edit)).unwrap();
+        assert_eq!(nf.len(), f.len());
+        assert_eq!(no.len(), o.len());
+        for (original, changed, offset) in [
+            (&f, &nf, offsets.position.unwrap()),
+            (&o, &no, offsets.size.unwrap()),
+        ] {
+            assert_ne!(original, changed);
+            for (i, (a, b)) in original.iter().zip(changed).enumerate() {
+                if !(offset..offset + 8).contains(&i) {
+                    assert_eq!(a, b, "byte {i}");
+                }
+            }
+        }
+        let mut expected = initial;
+        expected[0].position = Some(edit.position);
+        expected[0].size = Some(edit.size);
+        assert_eq!(controls(&nf, &no).unwrap(), expected);
+    }
+    #[test]
+    fn geometry_rejects_invalid_duplicate_and_unknown_controls() {
+        let (f, mut o) = fixture();
+        let valid = GeometryEdit {
+            index: 0,
+            position: [1, 2],
+            size: [3, 4],
+        };
+        assert!(edit_streams(&f, &o, &[]).is_err());
+        assert!(edit_streams(&f, &o, &[valid.clone(), valid.clone()]).is_err());
+        assert!(
+            edit_streams(
+                &f,
+                &o,
+                &[GeometryEdit {
+                    index: 3,
+                    ..valid.clone()
+                }]
+            )
+            .is_err()
+        );
+        assert!(
+            edit_streams(
+                &f,
+                &o,
+                &[GeometryEdit {
+                    size: [0, 4],
+                    ..valid.clone()
+                }]
+            )
+            .is_err()
+        );
+        assert!(
+            edit_streams(
+                &f,
+                &o,
+                &[GeometryEdit {
+                    position: [i32::MAX, 2],
+                    ..valid.clone()
+                }]
+            )
+            .is_err()
+        );
+        o[1] = 0xff;
+        assert!(edit_streams(&f, &o, &[valid]).is_err());
     }
     #[test]
     fn rejects_every_truncated_site_or_object_stream() {

@@ -456,7 +456,7 @@ pub(crate) fn render_pair(s: &forms::Snapshot) -> Result<(Vec<u8>, Vec<u8>)> {
 }
 
 /// Verify and extract UTF-8 VBA code from an explicitly supplied native VBE pair.
-fn read_pair(frm: &Path, frx: &Path, code_page: u16) -> Result<(Frame, Container)> {
+fn load_pair_bytes(frm: &Path, frx: &Path) -> Result<(Vec<u8>, Vec<u8>, String)> {
     let filename = frx
         .file_name()
         .and_then(|n| n.to_str())
@@ -475,9 +475,16 @@ fn read_pair(frm: &Path, frx: &Path, code_page: u16) -> Result<(Frame, Container
             "expected matching adjacent .frm and .frx files",
         ));
     }
-    let text = decode(&rebuild::load(frm, MAX_STREAM)?, code_page)?;
-    let bytes = rebuild::load(frx, MAX_FILE)?;
-    pair(&text, &bytes, filename)
+    Ok((
+        rebuild::load(frm, MAX_STREAM)?,
+        rebuild::load(frx, MAX_FILE)?,
+        filename.to_owned(),
+    ))
+}
+
+fn read_pair(frm: &Path, frx: &Path, code_page: u16) -> Result<(Frame, Container)> {
+    let (text, bytes, filename) = load_pair_bytes(frm, frx)?;
+    pair(&decode(&text, code_page)?, &bytes, &filename)
 }
 
 pub fn read(frm: &Path, frx: &Path, code_page: u16) -> Result<String> {
@@ -701,6 +708,15 @@ pub(crate) fn prepare_replacement<F: std::io::Read + std::io::Seek>(
 }
 
 pub(crate) fn apply_resource_edits(rebuilt: Vec<u8>, edits: &ResourceEdits) -> Result<Vec<u8>> {
+    let output = rewrite_resource_streams(rebuilt, edits)?;
+    if !edits.is_empty() {
+        let mut verified = cfb::CompoundFile::open(Cursor::new(output.as_slice()))?;
+        crate::inspect_container(&mut verified)?;
+    }
+    Ok(output)
+}
+
+fn rewrite_resource_streams(rebuilt: Vec<u8>, edits: &ResourceEdits) -> Result<Vec<u8>> {
     if edits.is_empty() {
         return Ok(rebuilt);
     }
@@ -748,7 +764,6 @@ pub(crate) fn apply_resource_edits(rebuilt: Vec<u8>, edits: &ResourceEdits) -> R
     if inventory(&before) != inventory(&verified) {
         return Err(Error::format("designer replacement changed entry metadata"));
     }
-    crate::inspect_container(&mut verified)?;
     Ok(output_bytes)
 }
 
@@ -840,4 +855,100 @@ pub fn preview_project(project: &Path, name: &str) -> Result<crate::form_preview
         return Err(Error::format("designer identity mismatch"));
     }
     preview_frame(&frame, get("f")?, get("o")?)
+}
+
+/// Immutable form-pair snapshot for an editing session. The source paths are never
+/// reopened on save, so changes to the on-disk input cannot redirect staged edits.
+pub struct LayoutSession {
+    frm: Vec<u8>,
+    frx: Vec<u8>,
+    filename: String,
+    code_page: u16,
+    preview: crate::form_preview::FormPreview,
+}
+
+impl LayoutSession {
+    pub fn from_pair(frm: &Path, frx: &Path, code_page: u16) -> Result<Self> {
+        let (frm, frx, filename) = load_pair_bytes(frm, frx)?;
+        Self::new(frm, frx, filename, code_page)
+    }
+
+    pub fn from_project(project: &Path, name: &str) -> Result<Self> {
+        let snapshot = forms::snapshot(project, name)?;
+        let (frm, frx) = render_pair(&snapshot)?;
+        Self::new(
+            frm,
+            frx,
+            format!("{}.frx", snapshot.designer.module),
+            snapshot.designer.code_page,
+        )
+    }
+
+    fn new(frm: Vec<u8>, frx: Vec<u8>, filename: String, code_page: u16) -> Result<Self> {
+        let (frame, mut c) = pair(&decode(&frm, code_page)?, &frx, &filename)?;
+        let f = read_stream(&mut c, Path::new("/f"))?;
+        let o = read_stream(&mut c, Path::new("/o"))?;
+        let preview = preview_frame(&frame, &f, &o)?;
+        if !identifier(&preview.name) || filename != format!("{}.frx", preview.name) {
+            return Err(Error::format("form pair identity differs from filename"));
+        }
+        Ok(Self {
+            frm,
+            frx,
+            filename,
+            code_page,
+            preview,
+        })
+    }
+
+    pub fn preview(&self) -> &crate::form_preview::FormPreview {
+        &self.preview
+    }
+
+    /// Save a new adjacent pair in a directory that must not exist. Only persisted
+    /// position and size fields are rewritten, with unchanged VBA text and logical
+    /// resource inventory verified before any output is created.
+    pub fn save(&self, edits: &[crate::form_preview::GeometryEdit], out: &Path) -> Result<()> {
+        let text = decode(&self.frm, self.code_page)?;
+        let (frame, mut c) = pair(&text, &self.frx, &self.filename)?;
+        let f = read_stream(&mut c, Path::new("/f"))?;
+        let o = read_stream(&mut c, Path::new("/o"))?;
+        drop(c);
+        let (f_new, o_new) = crate::form_preview::edit_streams(&f, &o, edits)?;
+        let mut changes = ResourceEdits::new();
+        if f != f_new {
+            changes.insert(PathBuf::from("/f"), f_new);
+        }
+        if o != o_new {
+            changes.insert(PathBuf::from("/o"), o_new);
+        }
+        if changes.is_empty() {
+            return Err(Error::format("no changed geometry"));
+        }
+        let raw = rewrite_resource_streams(self.frx[WRAPPER..].to_vec(), &changes)?;
+        if raw.len() as u64 > MAX_FILE - WRAPPER as u64 {
+            return Err(Error::format("FRX output too large"));
+        }
+        let mut frx = self.frx[..WRAPPER].to_vec();
+        frx[4..8].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+        frx.extend(raw);
+        let (_, mut verified) = pair(&text, &frx, &self.filename)?;
+        let after = preview_frame(
+            &frame,
+            &read_stream(&mut verified, Path::new("/f"))?,
+            &read_stream(&mut verified, Path::new("/o"))?,
+        )?;
+        let mut expected = self.preview.clone();
+        for edit in edits {
+            expected.controls[edit.index].position = Some(edit.position);
+            expected.controls[edit.index].size = Some(edit.size);
+        }
+        if after != expected {
+            return Err(Error::format("saved layout differs from staged edits"));
+        }
+        fs::create_dir(out)?;
+        rebuild::write_output(&out.join(&self.filename), &frx)?;
+        rebuild::write_output(&out.join(format!("{}.frm", self.preview.name)), &self.frm)?;
+        Ok(())
+    }
 }
