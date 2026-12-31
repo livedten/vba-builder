@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.17-alpha.1
+
+- Focus workspace: clickable literal project search results (first 100), procedure outline and jumps for Sub, Function and Property accessors, optional lexical completion from VBA keywords and project procedure names at the caret. Unicode character offsets are used for selection; comments/strings and member access are excluded from suggestions. The outline is heuristic, not a VBA parser, type checker or compiler.
+
 ## 0.9.16-alpha.1
 
 - Workspace: create a new standalone SWP or raw BIN in memory with a generated project GUID; stage pending code together with adding, removing or renaming ordinary modules/classes and adding/importing/removing forms through the guarded structural serializer. Form insertion requires the target's existing Forms REFERENCECONTROL. Form rename is unsupported. Structural edits reject possible textual references; source export includes the exact staged template needed for later rebuilding. Read-only module declarations are respected.

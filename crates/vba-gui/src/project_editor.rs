@@ -1,5 +1,5 @@
 //! Focus multi-component workspace. Source and drafts stay local and in memory.
-use crate::{code_editor::highlight, operations::Language};
+use crate::{code_editor::highlight, navigation, operations::Language};
 use eframe::egui::{self, FontId, RichText};
 use std::{
     collections::BTreeMap,
@@ -41,6 +41,9 @@ pub struct ProjectEditor {
     raw_project: bool,
     component_name: String,
     confirm_remove: bool,
+    generation: u64,
+    jump: Option<std::ops::Range<usize>>,
+    completion: bool,
 }
 
 impl ProjectEditor {
@@ -52,6 +55,11 @@ impl ProjectEditor {
             self.confirm_remove = false;
         }
         self.selected = Some(i);
+    }
+
+    fn navigate(&mut self, i: usize, span: std::ops::Range<usize>) {
+        self.open_tab(i);
+        self.jump = Some(span);
     }
 
     fn start(&mut self, job: impl FnOnce() -> Result<JobResult, String> + Send + 'static) {
@@ -75,6 +83,9 @@ impl ProjectEditor {
                     self.worker = None;
                     match result {
                         Ok(JobResult::Open(work)) => {
+                            self.generation = self.generation.wrapping_add(1);
+                            self.jump = None;
+                            self.completion = false;
                             self.work = Some(work);
                             self.drafts.clear();
                             self.tabs.clear();
@@ -95,6 +106,9 @@ impl ProjectEditor {
                             let index = selected.as_ref().and_then(|name| {
                                 work.components().iter().position(|c| &c.name == name)
                             });
+                            self.generation = self.generation.wrapping_add(1);
+                            self.jump = None;
+                            self.completion = false;
                             self.work = Some(work);
                             self.drafts.clear();
                             self.tabs.clear();
@@ -295,6 +309,32 @@ impl ProjectEditor {
                     }
                 }
             });
+            if !self.query.is_empty() {
+                let mut found = Vec::new();
+                for (i, c) in work.components().iter().enumerate() {
+                    let body = self.drafts.get(&i).unwrap_or(&c.body);
+                    for hit in navigation::hits(body, &self.query, navigation::RESULTS_LIMIT - found.len()) {
+                        found.push((i, hit));
+                    }
+                    if found.len() == navigation::RESULTS_LIMIT { break; }
+                }
+                egui::CollapsingHeader::new(format!("{} ({})", t("Search results", "Результаты поиска"), found.len()))
+                    .id_salt("workspace_hits").default_open(true).show(ui, |ui| {
+                        if found.len() == navigation::RESULTS_LIMIT {
+                            ui.label(t("Showing first 100 matches.", "Показаны первые 100 совпадений."));
+                        }
+                        egui::ScrollArea::vertical().id_salt("workspace_hit_list").max_height(150.).show(ui, |ui| {
+                            for (i, hit) in found {
+                                let c = &work.components()[i];
+                                let body = self.drafts.get(&i).unwrap_or(&c.body);
+                                let visible = c.editable || hit.span.end <= 32_768.min(body.chars().count());
+                                if ui.add_enabled(visible, egui::Button::new(format!("{}:{}  {}", c.name, hit.line, hit.preview)).frame(false)).clicked() {
+                                    self.navigate(i, hit.span);
+                                }
+                            }
+                        });
+                    });
+            }
             let mut select = None;
             egui::ScrollArea::vertical()
                 .id_salt("workspace_tree")
@@ -390,70 +430,96 @@ impl ProjectEditor {
                 let c = &work.components()[i];
                 ui.label(RichText::new(format!("{} — {}", c.name, c.kind)).strong());
                 if !c.editable {
-                    ui.label(t("Read-only component", "Компонент только для чтения"));
-                    let mut preview: String = c.body.chars().take(32_768).collect();
-                    egui::ScrollArea::both()
-                        .id_salt("workspace_read_only")
-                        .max_height(260.)
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::multiline(&mut preview)
-                                    .interactive(false)
-                                    .font(FontId::monospace(13.))
-                                    .desired_width(600.),
-                            );
-                        });
+                    ui.label(t("Read-only component (first 32,768 characters)", "Только чтение (первые 32 768 символов)"));
+                } else if ui.add_enabled(self.drafts.contains_key(&i), egui::Button::new(t("Reset component", "Сбросить компонент"))).clicked() {
+                    self.drafts.remove(&i);
+                    self.jump = None;
+                }
+                let mut body = if c.editable {
+                    self.drafts.get(&i).unwrap_or(&c.body).clone()
                 } else {
-                    if ui
-                        .add_enabled(
-                            self.drafts.contains_key(&i),
-                            egui::Button::new(t("Reset component", "Сбросить компонент")),
-                        )
-                        .clicked()
-                    {
-                        self.drafts.remove(&i);
-                    }
-                    let mut body = self.drafts.get(&i).unwrap_or(&c.body).clone();
-                    let color = ui.visuals().text_color();
-                    let dark = ui.visuals().dark_mode;
-                    let mut layouter = |ui: &egui::Ui, text: &str, _: f32| {
-                        let mut job = highlight(text, color, dark);
-                        job.wrap.max_width = f32::INFINITY;
-                        ui.fonts(|f| f.layout_job(job))
-                    };
-                    egui::ScrollArea::both()
-                        .id_salt(("workspace_code", i))
-                        .max_height(360.)
-                        .show(ui, |ui| {
-                            ui.horizontal_top(|ui| {
-                                let lines = body.bytes().filter(|b| *b == b'\n').count() + 1;
-                                let numbers = (1..=lines)
-                                    .map(|n| n.to_string())
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                ui.label(
-                                    RichText::new(numbers).font(FontId::monospace(13.)).weak(),
-                                );
-                                ui.add(
-                                    egui::TextEdit::multiline(&mut body)
-                                        .id_salt(("component", i))
-                                        .code_editor()
-                                        .font(FontId::monospace(13.))
-                                        .desired_width(600.)
-                                        .desired_rows(12)
-                                        .layouter(&mut layouter),
-                                );
-                            });
+                    c.body.chars().take(32_768).collect()
+                };
+                let procs = navigation::procedures(&body);
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt(("procedure", self.generation, i))
+                        .selected_text(t("Go to procedure…", "Перейти к процедуре…"))
+                        .show_ui(ui, |ui| {
+                            if procs.len() == navigation::RESULTS_LIMIT { ui.label(t("First 100 declarations", "Первые 100 объявлений")); }
+                            for p in &procs {
+                                if ui.selectable_label(false, format!("{} {} · L{}", p.kind, p.name, p.line)).clicked() {
+                                    self.jump = Some(p.span.clone());
+                                }
+                            }
                         });
-                    if body.len() <= LIMIT {
-                        if body == c.body {
-                            self.drafts.remove(&i);
-                        } else {
-                            self.drafts.insert(i, body);
+                    if c.editable {
+                        ui.checkbox(&mut self.completion, t("Completion", "Автодополнение"));
+                    }
+                });
+                let color = ui.visuals().text_color();
+                let dark = ui.visuals().dark_mode;
+                let mut layouter = |ui: &egui::Ui, text: &str, _: f32| {
+                    let mut job = highlight(text, color, dark);
+                    job.wrap.max_width = f32::INFINITY;
+                    ui.fonts(|f| f.layout_job(job))
+                };
+                let id = ui.make_persistent_id(("component", self.generation, i));
+                let jump = self.jump.take().filter(|r| r.end <= body.chars().count());
+                if let Some(span) = &jump {
+                    set_selection(ui, id, span.clone());
+                }
+                let mut cursor = None;
+                egui::ScrollArea::both()
+                    .id_salt(("workspace_code", self.generation, i))
+                    .max_height(360.)
+                    .show(ui, |ui| {
+                        ui.horizontal_top(|ui| {
+                            let lines = body.bytes().filter(|b| *b == b'\n').count() + 1;
+                            let numbers = (1..=lines).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
+                            ui.label(RichText::new(numbers).font(FontId::monospace(13.)).weak());
+                            let output = egui::TextEdit::multiline(&mut body)
+                                .id(id).interactive(c.editable).code_editor()
+                                .font(FontId::monospace(13.)).desired_width(600.).desired_rows(12)
+                                .layouter(&mut layouter).show(ui);
+                            if let Some(span) = &jump {
+                                let pos = output.galley.pos_from_cursor(&output.galley.from_ccursor(egui::text::CCursor::new(span.start)));
+                                ui.scroll_to_rect(pos.translate(output.galley_pos.to_vec2()), Some(egui::Align::Center));
+                            }
+                            cursor = output.state.cursor.char_range().filter(|r| r.primary.index == r.secondary.index).map(|r| r.primary.index);
+                        });
+                    });
+                if c.editable {
+                    if self.completion && let Some(cursor) = cursor
+                        && let Some((span, word)) = navigation::prefix(&body, cursor)
+                    {
+                        let mut names = Vec::new();
+                        for (j, component) in work.components().iter().enumerate() {
+                            if j == i { names.extend(procs.iter().map(|p| p.name.clone())); }
+                            else { names.extend(navigation::procedures(self.drafts.get(&j).unwrap_or(&component.body)).into_iter().map(|p| p.name)); }
                         }
+                        let candidates = navigation::suggestions(word, names.iter().map(String::as_str));
+                        let mut chosen = None;
+                        if !candidates.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(t("Suggestions:", "Подсказки:"));
+                                for candidate in candidates {
+                                    if ui.small_button(&candidate).clicked() { chosen = Some(candidate); }
+                                }
+                            });
+                        }
+                        if let Some(candidate) = chosen
+                            && let Some(next) = navigation::complete(&body, span.clone(), word, &candidate, LIMIT)
+                        {
+                            let end = span.start + candidate.chars().count();
+                            body = next;
+                            set_selection(ui, id, end..end);
+                        }
+                    }
+                    if body.len() <= LIMIT {
+                        if body == c.body { self.drafts.remove(&i); }
+                        else { self.drafts.insert(i, body); }
                     } else {
-                        self.message =
-                            t("Draft size limit exceeded.", "Превышен лимит черновика.").into();
+                        self.message = t("Draft size limit exceeded.", "Превышен лимит черновика.").into();
                     }
                 }
             }
@@ -557,6 +623,18 @@ impl ProjectEditor {
     }
 }
 
+fn set_selection(ui: &egui::Ui, id: egui::Id, span: std::ops::Range<usize>) {
+    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(span.start),
+            egui::text::CCursor::new(span.end),
+        )));
+    state.store(ui.ctx(), id);
+    ui.memory_mut(|m| m.request_focus(id));
+}
+
 fn random_guid() -> Result<String, String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
@@ -648,6 +726,15 @@ mod tests {
         editor.open_tab(0);
         assert_eq!(editor.tabs, [0, 1]);
         assert_eq!(editor.selected, Some(0));
+        let p = navigation::procedures(editor.drafts.get(&1).unwrap())
+            .into_iter()
+            .next();
+        let target = p.map(|p| p.span).unwrap_or(0..1);
+        editor.navigate(1, target);
+        assert_eq!(editor.selected, Some(1));
+        assert!(editor.jump.is_some());
+        editor.query = "Option".into();
+        editor.completion = true;
         let ctx = egui::Context::default();
         for lang in [Language::Russian, Language::English] {
             let frame = ctx.run(egui::RawInput::default(), |ctx| {
@@ -655,6 +742,7 @@ mod tests {
             });
             assert!(!frame.shapes.is_empty());
             assert_eq!(editor.drafts.len(), 2);
+            assert!(editor.jump.is_none());
         }
     }
 }
