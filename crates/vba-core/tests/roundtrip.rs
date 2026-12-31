@@ -2927,10 +2927,76 @@ fn workspace_form_sessions_stage_multiple_forms_and_code_atomically() {
     );
     let tree = temp.0.join("sources");
     everything.write_sources(&empty, &tree, true).unwrap();
+    let from_tree = Workspace::open_sources(&tree, None).unwrap();
+    assert_eq!(
+        from_tree.edit_form(first, None).unwrap().preview(),
+        form.preview()
+    );
+    assert_eq!(
+        from_tree.edit_form(second, None).unwrap().preview(),
+        second_form.preview()
+    );
+    assert!(
+        from_tree
+            .compare_with(&empty, &everything)
+            .unwrap()
+            .artifact_equal
+    );
     let rebuilt = temp.0.join("rebuilt.swp");
     vba_core::manifest::build_project(&tree.join("workspace-template.swp"), &tree, &rebuilt)
         .unwrap();
     assert_eq!(fs::read(&rebuilt).unwrap(), fs::read(&output).unwrap());
     assert_eq!(fs::read(&input).unwrap(), original);
     assert!(everything.build(&empty, &output).is_err());
+}
+
+#[test]
+fn workspace_reopens_sources_and_checks_template_and_comparison() {
+    use std::collections::BTreeMap;
+    use vba_core::manifest::Workspace;
+    let temp = Temp::new();
+    let input = temp.0.join("original.swp");
+    direct_form_fixture(&input);
+    add_forms_control_reference(&input, 3, true);
+    let original = fs::read(&input).unwrap();
+    let w = Workspace::open(&input).unwrap();
+    let empty = BTreeMap::new();
+    assert!(w.compare_with(&empty, &w).unwrap().logical_equal);
+    let module = w
+        .components()
+        .iter()
+        .position(|c| c.kind == Kind::Standard && c.editable)
+        .unwrap();
+    let body = format!("{}\n' Тест", w.components()[module].body);
+    let drafts = BTreeMap::from([(module, body)]);
+    let diff = w.compare_with(&drafts, &w).unwrap();
+    assert!(
+        !diff.artifact_equal && !diff.modules_equal && !diff.logical_equal && !diff.inventory_equal
+    );
+    assert!(diff.references_equal);
+    let tree = temp.0.join("sources");
+    w.write_sources_with_template(&drafts, &tree, true, true)
+        .unwrap();
+    let bundle = tree.join("workspace-template.swp");
+    assert_eq!(fs::read(&bundle).unwrap(), original);
+    let reopened = Workspace::open_sources(&tree, None).unwrap();
+    assert!(reopened.components()[module].body.contains("Тест"));
+    assert!(reopened.compare_with(&empty, &w).unwrap().references_equal);
+    assert!(!reopened.compare_with(&empty, &w).unwrap().modules_equal);
+    assert!(
+        Workspace::open_sources(&tree, Some(&input))
+            .unwrap()
+            .compare_with(&empty, &reopened)
+            .unwrap()
+            .artifact_equal
+    );
+    fs::write(tree.join("workspace-template.bin"), &original).unwrap();
+    assert!(Workspace::open_sources(&tree, None).is_err());
+    fs::remove_file(tree.join("workspace-template.bin")).unwrap();
+    fs::write(&bundle, b"wrong template").unwrap();
+    assert!(Workspace::open_sources(&tree, None).is_err());
+    fs::remove_file(&bundle).unwrap();
+    assert!(Workspace::open_sources(&tree, None).is_err());
+    assert!(Workspace::open_sources(&tree, Some(&input)).is_ok());
+    assert_eq!(fs::read(&input).unwrap(), original);
 }

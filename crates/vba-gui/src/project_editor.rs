@@ -2,7 +2,7 @@
 use crate::{code_editor::highlight, form_designer::Designer, navigation, operations::Language};
 use eframe::egui::{self, FontId, RichText};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{
         Arc,
@@ -15,6 +15,30 @@ use vba_core::{
 };
 
 const LIMIT: usize = 512 * 1024;
+
+const HISTORY_COUNT: usize = 32;
+const HISTORY_BYTES: usize = 128 * 1024 * 1024;
+
+struct Revision {
+    work: Arc<Workspace>,
+    drafts: BTreeMap<usize, String>,
+    tabs: Vec<usize>,
+    selected: Option<usize>,
+    bytes: usize,
+}
+
+fn keep_revision(history: &mut VecDeque<Revision>, revision: Revision) {
+    if revision.bytes > HISTORY_BYTES {
+        history.clear();
+        return;
+    }
+    while history.len() >= HISTORY_COUNT
+        || history.iter().map(|r| r.bytes).sum::<usize>() + revision.bytes > HISTORY_BYTES
+    {
+        history.pop_front();
+    }
+    history.push_back(revision);
+}
 
 enum JobResult {
     Open(Arc<Workspace>),
@@ -46,9 +70,62 @@ pub struct ProjectEditor {
     jump: Option<std::ops::Range<usize>>,
     completion: bool,
     designer: Option<(usize, Designer)>,
+    baseline: Option<Arc<Workspace>>,
+    undo: VecDeque<Revision>,
+    redo: VecDeque<Revision>,
+    source_dir: String,
+    source_template: String,
+    bundle_template: bool,
 }
 
 impl ProjectEditor {
+    fn revision(&self) -> Option<Revision> {
+        let work = self.work.clone()?;
+        let bytes = work
+            .history_bytes()
+            .saturating_add(self.drafts.values().map(String::len).sum::<usize>());
+        Some(Revision {
+            work,
+            drafts: self.drafts.clone(),
+            tabs: self.tabs.clone(),
+            selected: self.selected,
+            bytes,
+        })
+    }
+
+    fn record_revision(&mut self) {
+        self.confirm_discard = false;
+        self.redo.clear();
+        if let Some(revision) = self.revision() {
+            keep_revision(&mut self.undo, revision);
+        }
+    }
+
+    fn restore_revision(&mut self, redo: bool) -> bool {
+        let previous = if redo {
+            self.redo.pop_back()
+        } else {
+            self.undo.pop_back()
+        };
+        let Some(previous) = previous else {
+            return false;
+        };
+        if let Some(current) = self.revision() {
+            keep_revision(if redo { &mut self.undo } else { &mut self.redo }, current);
+        }
+        self.work = Some(previous.work);
+        self.drafts = previous.drafts;
+        self.tabs = previous.tabs;
+        self.selected = previous.selected;
+        self.generation = self.generation.wrapping_add(1);
+        self.jump = None;
+        self.completion = false;
+        self.confirm_remove = false;
+        self.confirm_discard = false;
+        self.designer = None;
+        true
+    }
+
     fn open_tab(&mut self, i: usize) {
         if !self.tabs.contains(&i) {
             self.tabs.push(i);
@@ -85,6 +162,9 @@ impl ProjectEditor {
                     self.worker = None;
                     match result {
                         Ok(JobResult::Open(work)) => {
+                            self.baseline = Some(work.clone());
+                            self.undo.clear();
+                            self.redo.clear();
                             self.generation = self.generation.wrapping_add(1);
                             self.jump = None;
                             self.completion = false;
@@ -106,6 +186,7 @@ impl ProjectEditor {
                                 t("Project opened in memory.", "Проект открыт в памяти.").into();
                         }
                         Ok(JobResult::Stage(work, selected)) => {
+                            self.record_revision();
                             let index = selected.as_ref().and_then(|name| {
                                 work.components().iter().position(|c| &c.name == name)
                             });
@@ -224,6 +305,65 @@ impl ProjectEditor {
                         .map_err(|e| e.to_string())
                 });
             }
+            egui::CollapsingHeader::new(t("Open source tree", "Открыть дерево исходников")).show(
+                ui,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.source_dir)
+                                .hint_text(t(
+                                    "Directory with vba-project.toml",
+                                    "Папка с vba-project.toml",
+                                ))
+                                .desired_width((ui.available_width() - 100.).max(60.)),
+                        );
+                        if ui.button(t("Browse…", "Обзор…")).clicked()
+                            && let Some(p) = rfd::FileDialog::new().pick_folder()
+                        {
+                            self.source_dir = p.to_string_lossy().into_owned();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.source_template)
+                                .hint_text(t(
+                                    "Exact template (optional if bundled)",
+                                    "Точный шаблон (необязательно, если вложен)",
+                                ))
+                                .desired_width((ui.available_width() - 100.).max(60.)),
+                        );
+                        if ui.button(t("Browse…", "Обзор…")).clicked()
+                            && let Some(p) = rfd::FileDialog::new().pick_file()
+                        {
+                            self.source_template = p.to_string_lossy().into_owned();
+                        }
+                    });
+                    if ui
+                        .add_enabled(
+                            !self.source_dir.trim().is_empty()
+                                && (!unsaved || self.confirm_discard),
+                            egui::Button::new(t(
+                                "Open sources in memory",
+                                "Открыть исходники в памяти",
+                            )),
+                        )
+                        .clicked()
+                    {
+                        let folder = PathBuf::from(&self.source_dir);
+                        let template = (!self.source_template.trim().is_empty())
+                            .then(|| PathBuf::from(&self.source_template));
+                        self.start(move || {
+                            Workspace::open_sources(&folder, template.as_deref())
+                                .map(|w| JobResult::Open(Arc::new(w)))
+                                .map_err(|e| e.to_string())
+                        });
+                    }
+                    ui.label(t(
+                        "Uses the manifest and matching SHA-256; no files are created.",
+                        "Манифест и совпадение SHA-256 обязательны; файлы не создаются.",
+                    ));
+                },
+            );
             egui::CollapsingHeader::new(t("New project", "Новый проект")).show(ui, |ui| {
                 if self.new_name.is_empty() {
                     self.new_name = "NewProject".into();
@@ -282,6 +422,17 @@ impl ProjectEditor {
             t("changed", "изменено")
         ));
         ui.add_enabled_ui(!busy, |ui| {
+            let mut history_action = None;
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(!self.undo.is_empty(), egui::Button::new(format!("{} ({})", t("Undo", "Отменить"), self.undo.len()))).clicked() { history_action = Some(false); }
+                if ui.add_enabled(!self.redo.is_empty(), egui::Button::new(format!("{} ({})", t("Redo", "Повторить"), self.redo.len()))).clicked() { history_action = Some(true); }
+                ui.label(t("History: up to 32 checkpoints per direction (128 MiB estimated per stack)", "История: до 32 точек в каждом направлении (оценочно 128 МиБ на стек)"));
+            });
+            if let Some(redo) = history_action {
+                self.restore_revision(redo);
+                self.message.clear();
+                return;
+            }
             if work.staged() { ui.label(t("Staged snapshot; source export includes its matching template.", "Изменённый снимок; экспорт исходников включает соответствующий шаблон.")); }
             egui::CollapsingHeader::new(t("Project structure", "Структура проекта")).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -350,7 +501,10 @@ impl ProjectEditor {
                 {
                     match replace_all(&work, &self.drafts, &self.query, &self.replacement) {
                         Ok(next) => {
-                            self.drafts = next;
+                            if next != self.drafts {
+                                self.record_revision();
+                                self.drafts = next;
+                            }
                             self.message.clear();
                         }
                         Err(e) => self.message = e,
@@ -493,6 +647,7 @@ impl ProjectEditor {
                 if !c.editable {
                     ui.label(t("Read-only component (first 32,768 characters)", "Только чтение (первые 32 768 символов)"));
                 } else if ui.add_enabled(self.drafts.contains_key(&i), egui::Button::new(t("Reset component", "Сбросить компонент"))).clicked() {
+                    self.record_revision();
                     self.drafts.remove(&i);
                     self.jump = None;
                 }
@@ -577,8 +732,11 @@ impl ProjectEditor {
                         }
                     }
                     if body.len() <= LIMIT {
-                        if body == c.body { self.drafts.remove(&i); }
-                        else { self.drafts.insert(i, body); }
+                        if &body != self.drafts.get(&i).unwrap_or(&c.body) {
+                            self.record_revision();
+                            if body == c.body { self.drafts.remove(&i); }
+                            else { self.drafts.insert(i, body); }
+                        }
                     } else {
                         self.message = t("Draft size limit exceeded.", "Превышен лимит черновика.").into();
                     }
@@ -604,8 +762,14 @@ impl ProjectEditor {
                     "Экспорт FRM/FRX (отказ при неподдерживаемой форме)",
                 ),
             );
+            ui.add_enabled_ui(!work.staged(), |ui| {
+                ui.checkbox(&mut self.bundle_template, t("Bundle exact template with export (contains original VBA data)", "Вложить точный шаблон при экспорте (содержит исходные VBA-данные)"));
+            });
             let mut action = None;
             ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(self.baseline.is_some(), egui::Button::new(t("Compare with opened project", "Сравнить с открытым проектом"))).clicked() {
+                    action = Some(3);
+                }
                 if ui
                     .button(t("Validate drafts", "Проверить черновики"))
                     .clicked()
@@ -635,6 +799,8 @@ impl ProjectEditor {
                 let drafts = self.drafts.clone();
                 let output = PathBuf::from(&self.output);
                 let full = self.full;
+                let bundle = self.bundle_template;
+                let baseline = self.baseline.clone();
                 let ru = lang == Language::Russian;
                 self.start(move || {
                     let message = match action {
@@ -648,7 +814,7 @@ impl ProjectEditor {
                                 }
                             )
                         }),
-                        1 => work.write_sources(&drafts, &output, full).map(|m| {
+                        1 => work.write_sources_with_template(&drafts, &output, full, bundle).map(|m| {
                             format!(
                                 "{}: {}",
                                 if ru {
@@ -658,6 +824,14 @@ impl ProjectEditor {
                                 },
                                 m.components.len()
                             )
+                        }),
+                        3 => work.compare_with(&drafts, baseline.as_deref().ok_or_else(|| "No comparison baseline".to_owned())?).map(|r| {
+                            let status = |equal| if ru { if equal { "совпадает" } else { "различается" } } else if equal { "equal" } else { "different" };
+                            if ru {
+                                format!("Сравнение с открытым снимком: байты — {}; код модулей — {}; ссылки — {}; потоки и метаданные — {}; логическая структура — {}. Это не проверка в VBA-хосте.", status(r.artifact_equal),status(r.modules_equal),status(r.references_equal),status(r.inventory_equal),status(r.logical_equal))
+                            } else {
+                                format!("Opened snapshot comparison: bytes — {}; module sources — {}; references — {}; streams/metadata — {}; logical structure — {}. Not native host validation.", status(r.artifact_equal),status(r.modules_equal),status(r.references_equal),status(r.inventory_equal),status(r.logical_equal))
+                            }
                         }),
                         _ => work.build(&drafts, &output).map(|r| {
                             format!(
@@ -752,6 +926,64 @@ fn replace_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn history_restores_drafts_structure_and_tabs() {
+        let arc = Arc::new(
+            Workspace::blank(
+                "History",
+                "12345678-9abc-4def-8123-456789abcdef",
+                1251,
+                true,
+            )
+            .unwrap(),
+        );
+        let mut editor = ProjectEditor {
+            work: Some(arc.clone()),
+            baseline: Some(arc.clone()),
+            ..Default::default()
+        };
+        editor.open_tab(0);
+        editor.confirm_discard = true;
+        editor.record_revision();
+        assert!(!editor.confirm_discard);
+        editor
+            .drafts
+            .insert(0, "Option Explicit\n' checkpoint\n".into());
+        editor.record_revision();
+        editor.work = Some(Arc::new(
+            arc.stage(
+                &editor.drafts,
+                &WorkspaceEdit::AddModule {
+                    name: "Extra".into(),
+                    class: false,
+                },
+            )
+            .unwrap(),
+        ));
+        editor.drafts.clear();
+        editor.tabs.clear();
+        editor.open_tab(1);
+        assert!(editor.restore_revision(false));
+        assert_eq!(editor.work.as_ref().unwrap().components().len(), 1);
+        assert_eq!(editor.tabs, [0]);
+        assert!(editor.drafts[&0].contains("checkpoint"));
+        assert!(editor.restore_revision(true));
+        assert_eq!(editor.work.as_ref().unwrap().components().len(), 2);
+        assert_eq!(editor.tabs, [1]);
+        assert!(editor.drafts.is_empty());
+        assert!(editor.restore_revision(false));
+        editor.record_revision();
+        assert!(editor.redo.is_empty());
+        for _ in 0..40 {
+            editor.record_revision();
+        }
+        assert_eq!(editor.undo.len(), HISTORY_COUNT);
+        let mut oversized = editor.revision().unwrap();
+        oversized.bytes = HISTORY_BYTES + 1;
+        keep_revision(&mut editor.undo, oversized);
+        assert!(editor.undo.is_empty());
+    }
+
     #[test]
     fn project_tabs_and_replacement_are_independent() {
         let root =

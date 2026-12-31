@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.19-alpha.1
+
+- Focus workspace reopens canonical exported source trees using the exact bundled or explicit manifest template; optional template bundling for ordinary exports, with SHA-256 and existing source/resource validation. Local comparison against the opened snapshot includes pending drafts. Bounded in-memory project undo/redo restores drafts, form/structure snapshots and tabs; no native host validation implied.
+
 ## 0.9.18-alpha.1
 
 - Focus project workspace opens an editable UserForm directly from its immutable snapshot, with current form code draft; the existing designer, inspector and event editor can apply a verified session and other code drafts as a new project snapshot without temporary files. Same-topology designer stream verification, code page/identity/attribute guards and cache invalidation for actual designer edits remain in force. Cancel discards only the form session, retaining the workspace and its original drafts. Sequential edits to multiple forms are supported; unsupported resource layouts still fail closed.

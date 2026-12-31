@@ -176,6 +176,13 @@ fn export(template: &Path, out: &Path, full: bool) -> Result<Manifest> {
 }
 
 pub fn build_project(template: &Path, folder: &Path, output: &Path) -> Result<rebuild::Report> {
+    let (bytes, report) = build_project_bytes(rebuild::load(template, MAX_FILE)?, folder)?;
+    rebuild::write_output(output, &bytes)?;
+    Ok(report)
+}
+
+/// Shared manifest pipeline for file builds and in-memory workspace loading.
+fn build_project_bytes(original: Vec<u8>, folder: &Path) -> Result<(Vec<u8>, rebuild::Report)> {
     directory(folder)?;
     let config = folder.join(MANIFEST);
     regular(&config)?;
@@ -184,7 +191,6 @@ pub fn build_project(template: &Path, folder: &Path, output: &Path) -> Result<re
         std::str::from_utf8(&config).map_err(|_| Error::format("manifest must be UTF-8"))?;
     let manifest: Manifest = toml::from_str(config)
         .map_err(|e| Error::format(format!("invalid project manifest: {e}")))?;
-    let original = rebuild::load(template, MAX_FILE)?;
     let hash = fingerprint(&original);
     if manifest.template_sha256 != hash {
         return Err(Error::format(
@@ -229,6 +235,9 @@ pub fn build_project(template: &Path, folder: &Path, output: &Path) -> Result<re
                 .or_default()
                 .insert(format!("{}.frx", s.name));
             let (code, changes) = vbeform::prepare_replacement(&mut source, &p, i, &path, &frx)?;
+            if p.directory.modules[i].readonly && !changes.is_empty() {
+                return Err(Error::format("editing a read-only form is not supported"));
+            }
             for (p, bytes) in changes {
                 resource_total += bytes.len() as u64;
                 if resource_total > MAX_FILE || edits.insert(p, bytes).is_some() {
@@ -254,7 +263,8 @@ pub fn build_project(template: &Path, folder: &Path, output: &Path) -> Result<re
             return Err(Error::format("project source size limit exceeded"));
         }
         if rebuild::normalize(&text) != rebuild::normalize(&s.text)
-            && !matches!(s.kind, Kind::Standard | Kind::Class | Kind::Form)
+            && (!matches!(s.kind, Kind::Standard | Kind::Class | Kind::Form)
+                || p.directory.modules[i].readonly)
         {
             return Err(Error::format(
                 "editing this component type is not supported",
@@ -294,8 +304,7 @@ pub fn build_project(template: &Path, folder: &Path, output: &Path) -> Result<re
         .checked_sub(edits.len())
         .ok_or_else(|| Error::format("designer stream accounting failed"))?;
     report.bytes = bytes.len();
-    rebuild::write_output(output, &bytes)?;
-    Ok(report)
+    Ok((bytes, report))
 }
 
 /// Bounded, immutable project snapshot for the local multi-component editor.
@@ -344,6 +353,80 @@ impl Workspace {
     pub fn open(path: &Path) -> Result<Self> {
         regular(path)?;
         Self::from_bytes(rebuild::load(path, MAX_FILE)?, false)
+    }
+
+    /// Reopen a canonical exported source tree, with an explicit original or its
+    /// exact bundled workspace template. Never guesses a template by extension.
+    pub fn open_sources(folder: &Path, template: Option<&Path>) -> Result<Self> {
+        directory(folder)?;
+        let bundled;
+        let template = match template {
+            Some(path) => path,
+            None => {
+                let mut candidates = Vec::new();
+                for name in ["workspace-template.swp", "workspace-template.bin"] {
+                    let path = folder.join(name);
+                    match fs::symlink_metadata(&path) {
+                        Ok(_) => {
+                            regular(&path)?;
+                            candidates.push(path);
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                if candidates.len() != 1 {
+                    return Err(Error::format(
+                        "provide the exact template, or one bundled workspace-template.swp/.bin",
+                    ));
+                }
+                bundled = candidates.pop().unwrap();
+                &bundled
+            }
+        };
+        regular(template)?;
+        let (bytes, _) = build_project_bytes(rebuild::load(template, MAX_FILE)?, folder)?;
+        Self::from_bytes(bytes, true)
+    }
+
+    /// Approximate retained byte cost for a conservative bounded in-memory history.
+    pub fn history_bytes(&self) -> usize {
+        self.original
+            .len()
+            .saturating_add(
+                self.project
+                    .sources
+                    .iter()
+                    .map(|s| s.text.len())
+                    .sum::<usize>(),
+            )
+            .saturating_add(self.components.iter().map(|c| c.body.len()).sum::<usize>())
+    }
+
+    /// Local structural comparison with the initially opened workspace. Includes
+    /// pending source drafts and designer streams, not VBA syntax or runtime tests.
+    pub fn compare_with(
+        &self,
+        drafts: &BTreeMap<usize, String>,
+        baseline: &Self,
+    ) -> Result<crate::diagnostics::Comparison> {
+        let replacements = self.replacements(drafts)?;
+        let (bytes, _) =
+            rebuild::serialize_source_bytes(self.original.clone(), |_| Ok(replacements))?;
+        let format = |w: &Self| {
+            if w.project.storage.starts_with("/apc") {
+                "swp"
+            } else {
+                "bin"
+            }
+        };
+        let a = crate::diagnostics::snapshot_bytes(
+            &baseline.original,
+            format(baseline),
+            fingerprint(&baseline.original),
+        )?;
+        let b = crate::diagnostics::snapshot_bytes(&bytes, format(self), fingerprint(&bytes))?;
+        Ok(a.compare(&b))
     }
 
     fn from_bytes(original: Vec<u8>, staged: bool) -> Result<Self> {
@@ -601,6 +684,18 @@ impl Workspace {
         out: &Path,
         full: bool,
     ) -> Result<Manifest> {
+        self.write_sources_with_template(drafts, out, full, false)
+    }
+
+    /// Optionally bundle the exact captured template with ordinary project exports.
+    /// Staged snapshots always include it because the former template no longer matches.
+    pub fn write_sources_with_template(
+        &self,
+        drafts: &BTreeMap<usize, String>,
+        out: &Path,
+        full: bool,
+        bundle: bool,
+    ) -> Result<Manifest> {
         let replacements = self.replacements(drafts)?;
         let manifest = create_manifest(&self.project, fingerprint(&self.original), full)?;
         let mut container = cfb::CompoundFile::open(Cursor::new(self.original.as_slice()))?;
@@ -650,7 +745,7 @@ impl Workspace {
             fs::create_dir_all(parent)?;
             rebuild::write_output(&path, &bytes)?;
         }
-        if self.staged {
+        if self.staged || bundle {
             let filename = if self.project.storage.starts_with("/apc") {
                 "workspace-template.swp"
             } else {
