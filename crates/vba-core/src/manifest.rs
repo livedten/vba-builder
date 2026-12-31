@@ -297,3 +297,175 @@ pub fn build_project(template: &Path, folder: &Path, output: &Path) -> Result<re
     rebuild::write_output(output, &bytes)?;
     Ok(report)
 }
+
+/// Bounded, immutable project snapshot for the local multi-component editor.
+/// Drafts are keyed by the original component index; no on-disk input is reopened.
+pub struct Workspace {
+    original: Vec<u8>,
+    project: Project,
+    components: Vec<WorkspaceComponent>,
+}
+
+pub struct WorkspaceComponent {
+    pub name: String,
+    pub kind: Kind,
+    /// UTF-8, LF line endings; module-level attributes are not editable.
+    pub body: String,
+    pub editable: bool,
+}
+
+const EDIT_LIMIT: usize = 512 * 1024;
+
+impl Workspace {
+    pub fn open(path: &Path) -> Result<Self> {
+        regular(path)?;
+        let original = rebuild::load(path, MAX_FILE)?;
+        let mut c = cfb::CompoundFile::open(Cursor::new(original.as_slice()))?;
+        let project = inspect_container(&mut c)?;
+        drop(c);
+        let components = project
+            .sources
+            .iter()
+            .map(|source| {
+                let code = rebuild::normalize(&source.text);
+                let (header, body) = vbeform::attribute_header(&code);
+                let editable = matches!(source.kind, Kind::Standard | Kind::Class | Kind::Form)
+                    && code.starts_with(&format!("Attribute VB_Name = \"{}\"\r\n", source.name))
+                    && !header.is_empty()
+                    && body.len() <= EDIT_LIMIT;
+                WorkspaceComponent {
+                    name: source.name.clone(),
+                    kind: source.kind,
+                    body: if editable { body } else { code.as_str() }.replace("\r\n", "\n"),
+                    editable,
+                }
+            })
+            .collect();
+        Ok(Self {
+            original,
+            project,
+            components,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.project.directory.name
+    }
+    pub fn code_page(&self) -> u16 {
+        self.project.directory.codepage
+    }
+    pub fn components(&self) -> &[WorkspaceComponent] {
+        &self.components
+    }
+
+    fn replacements(&self, drafts: &BTreeMap<usize, String>) -> Result<BTreeMap<usize, String>> {
+        let mut replacements = BTreeMap::new();
+        let mut total = 0usize;
+        for (&i, body) in drafts {
+            let c = self
+                .components
+                .get(i)
+                .ok_or_else(|| Error::format("unknown workspace component"))?;
+            if !c.editable
+                || body.len() > EDIT_LIMIT
+                || body
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
+            {
+                return Err(Error::format(
+                    "component is read-only or draft exceeds supported limits",
+                ));
+            }
+            if &c.body == body {
+                continue;
+            }
+            let old = &self.project.sources[i].text;
+            let normalized = rebuild::normalize(old);
+            let (header, _) = vbeform::attribute_header(&normalized);
+            let new = format!("{header}{}", rebuild::normalize(body));
+            rebuild::validate_source(old, &new)?;
+            classfile::encoded(&new, self.code_page())?;
+            total += new.len();
+            if total > MAX_PROJECT {
+                return Err(Error::format("workspace draft size limit exceeded"));
+            }
+            replacements.insert(i, new);
+        }
+        Ok(replacements)
+    }
+
+    /// Check code identity and encoding, not syntax, host behavior or compilation.
+    pub fn validate_drafts(&self, drafts: &BTreeMap<usize, String>) -> Result<usize> {
+        Ok(self.replacements(drafts)?.len())
+    }
+
+    /// Save a canonical manifest source tree. With full=true native FRM/FRX
+    /// representations are required; any unsupported form fails before writing.
+    pub fn write_sources(
+        &self,
+        drafts: &BTreeMap<usize, String>,
+        out: &Path,
+        full: bool,
+    ) -> Result<Manifest> {
+        let replacements = self.replacements(drafts)?;
+        let manifest = create_manifest(&self.project, fingerprint(&self.original), full)?;
+        let mut container = cfb::CompoundFile::open(Cursor::new(self.original.as_slice()))?;
+        let mut files = Vec::new();
+        let mut total = 0u64;
+        for (i, (source, component)) in self
+            .project
+            .sources
+            .iter()
+            .zip(&manifest.components)
+            .enumerate()
+        {
+            let text = replacements.get(&i).unwrap_or(&source.text);
+            if full && source.kind == Kind::Form {
+                let mut snapshot = forms::snapshot_container(&mut container, &source.name)?;
+                snapshot.code = text.clone();
+                let (frm, frx) = vbeform::render_pair(&snapshot)?;
+                total += (frm.len() + frx.len()) as u64;
+                files.push((component.path.clone(), frm));
+                files.push((format!("forms/{}.frx", source.name), frx));
+            } else {
+                let data = if source.kind == Kind::Class {
+                    classfile::render(&crate::Source {
+                        name: source.name.clone(),
+                        kind: source.kind,
+                        text: text.clone(),
+                    })?
+                    .into_bytes()
+                } else {
+                    text.as_bytes().to_vec()
+                };
+                total += data.len() as u64;
+                files.push((component.path.clone(), data));
+            }
+            if total > MAX_FILE + MAX_PROJECT as u64 * 4 {
+                return Err(Error::format("workspace export size limit exceeded"));
+            }
+        }
+        let config = toml::to_string_pretty(&manifest)
+            .map_err(|e| Error::format(format!("manifest serialization failed: {e}")))?;
+        fs::create_dir(out)?;
+        for (file, bytes) in files {
+            let path = out.join(file);
+            let parent = path
+                .parent()
+                .ok_or_else(|| Error::format("manifest path has no parent"))?;
+            fs::create_dir_all(parent)?;
+            rebuild::write_output(&path, &bytes)?;
+        }
+        rebuild::write_output(&out.join(MANIFEST), config.as_bytes())?;
+        Ok(manifest)
+    }
+
+    /// Rebuild code-only against the exact captured CFB, preserving designer streams.
+    pub fn build(&self, drafts: &BTreeMap<usize, String>, out: &Path) -> Result<rebuild::Report> {
+        let replacements = self.replacements(drafts)?;
+        let (bytes, report) =
+            rebuild::serialize_source_bytes(self.original.clone(), |_| Ok(replacements))?;
+        rebuild::write_output(out, &bytes)?;
+        Ok(report)
+    }
+}

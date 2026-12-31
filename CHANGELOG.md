@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.15-alpha.1
+
+- Focus project workspace opens an immutable standalone VBA/CFB snapshot, groups modules/classes/forms and read-only documents, keeps independent component drafts and tabs, provides lexical highlighting and atomic case-sensitive project-wide replacement. Validate attributes and code page, export a canonical new source tree (native FRM/FRX where supported or explicit code-only fallback), or rebuild to a new file without changing the original designer streams. No native VBA compilation or execution.
+
+
 ## 0.9.14-alpha.1
 
 - Local UserForm VBA body editor with approximate syntax highlighting, line numbers, literal find/replace-all and guarded Initialize/selected CommandButton Click stubs. The FRM designer header and module attributes are protected; code and layout are staged together, and FRX bytes are unchanged for code-only edits. No native VBA compilation or execution.

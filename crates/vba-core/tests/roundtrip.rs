@@ -2500,3 +2500,126 @@ fn staged_form_code_preserves_attributes_resources_and_original() {
     assert!(full.starts_with("Attribute VB_Name = \"UserForm1\"\r\n"));
     assert!(full.contains("Attribute VB_PredeclaredId = True\r\n"));
 }
+
+#[test]
+fn workspace_multi_component_export_and_rebuild_preserve_template() {
+    use std::{collections::BTreeMap, io::Read};
+    use vba_core::manifest::{Workspace, build_project, export_project_full};
+    let temp = Temp::new();
+    let input = temp.0.join("original.swp");
+    direct_form_fixture(&input);
+    let bytes = fs::read(&input).unwrap();
+    let workspace = Workspace::open(&input).unwrap();
+    assert_eq!(workspace.components().len(), 3);
+    assert_eq!(workspace.code_page(), 1251);
+    let mut drafts = BTreeMap::new();
+    for (i, c) in workspace.components().iter().enumerate() {
+        assert!(c.editable);
+        drafts.insert(i, format!("{}' Проверка {}\n", c.body, c.name));
+    }
+    assert_eq!(workspace.validate_drafts(&drafts).unwrap(), 3);
+    let original_tree = temp.0.join("original-tree");
+    export_project_full(&input, &original_tree).unwrap();
+    let tree = temp.0.join("edited-tree");
+    let manifest = workspace.write_sources(&drafts, &tree, true).unwrap();
+    assert_eq!(manifest.schema_version, 2);
+    // Export regenerates the CFB wrapper; timestamps may differ. Compare its
+    // logical resources, not physical allocation or generated timestamps.
+    let fingerprint = |path: PathBuf| {
+        let bytes = fs::read(path).unwrap();
+        let mut c = cfb::CompoundFile::open(std::io::Cursor::new(&bytes[24..])).unwrap();
+        let entries = c
+            .walk()
+            .map(|e| {
+                (
+                    e.path().to_path_buf(),
+                    e.is_stream(),
+                    e.clsid().to_string(),
+                    e.state_bits(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut streams = BTreeMap::new();
+        for (path, stream, _, _) in &entries {
+            if *stream {
+                let mut data = Vec::new();
+                c.open_stream(path).unwrap().read_to_end(&mut data).unwrap();
+                streams.insert(path.clone(), data);
+            }
+        }
+        (entries, streams)
+    };
+    assert_eq!(
+        fingerprint(tree.join("forms/Dialog.frx")),
+        fingerprint(original_tree.join("forms/Dialog.frx"))
+    );
+    assert!(workspace.write_sources(&drafts, &tree, true).is_err());
+    let rebuilt_tree = temp.0.join("tree.swp");
+    assert_eq!(
+        build_project(&input, &tree, &rebuilt_tree).unwrap().changed,
+        3
+    );
+    let rebuilt = temp.0.join("edited.swp");
+    let report = workspace.build(&drafts, &rebuilt).unwrap();
+    assert_eq!(report.changed, 3);
+    assert_eq!(report.designer_streams_changed, 0);
+    for s in inspect(&rebuilt).unwrap().sources {
+        assert!(s.text.contains(&format!("' Проверка {}", s.name)));
+    }
+    let mut c = cfb::open(&rebuilt).unwrap();
+    let mut original = cfb::open(&input).unwrap();
+    for path in ["/apc/Dialog/f", "/apc/Dialog/i01/o"] {
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        c.open_stream(path).unwrap().read_to_end(&mut a).unwrap();
+        original
+            .open_stream(path)
+            .unwrap()
+            .read_to_end(&mut b)
+            .unwrap();
+        assert_eq!(a, b);
+    }
+    assert!(workspace.build(&drafts, &rebuilt).is_err());
+    assert_eq!(fs::read(&input).unwrap(), bytes);
+    drop(original);
+    fs::remove_file(&input).unwrap();
+    let same = temp.0.join("same.swp");
+    workspace.build(&BTreeMap::new(), &same).unwrap();
+    assert_eq!(fs::read(same).unwrap(), bytes);
+}
+
+#[test]
+fn workspace_rejects_bad_drafts_and_invalid_full_export_before_output() {
+    use std::collections::BTreeMap;
+    use vba_core::manifest::Workspace;
+    let temp = Temp::new();
+    let input = temp.0.join("original.swp");
+    fixture(&input, 0, false);
+    let workspace = Workspace::open(&input).unwrap();
+    let out = temp.0.join("no-output");
+    for drafts in [
+        BTreeMap::from([(999, "Option Explicit".to_owned())]),
+        BTreeMap::from([(0, "Attribute VB_Name = \"Other\"\n".to_owned())]),
+        BTreeMap::from([(0, "MsgBox \"😀\"\n".to_owned())]),
+        BTreeMap::from([(0, "a\0b".to_owned())]),
+        BTreeMap::from([(0, "a".repeat(512 * 1024 + 1))]),
+    ] {
+        assert!(workspace.validate_drafts(&drafts).is_err());
+        assert!(workspace.write_sources(&drafts, &out, false).is_err());
+        assert!(workspace.build(&drafts, &out).is_err());
+        assert!(!out.exists());
+    }
+    assert!(
+        workspace
+            .write_sources(&BTreeMap::new(), &out, true)
+            .is_err()
+    );
+    assert!(!out.exists());
+    assert_eq!(
+        workspace
+            .write_sources(&BTreeMap::new(), &out, false)
+            .unwrap()
+            .schema_version,
+        1
+    );
+}

@@ -38,6 +38,7 @@ struct Focus {
     smoke_window: bool,
     settings_warning: bool,
     designer: crate::form_designer::Designer,
+    project_editor: crate::project_editor::ProjectEditor,
 }
 impl Focus {
     fn new(requested: Option<Language>, settings: Option<PathBuf>, smoke_window: bool) -> Self {
@@ -77,6 +78,7 @@ impl Focus {
             smoke_window,
             settings_warning: false,
             designer: Default::default(),
+            project_editor: Default::default(),
         };
         app.select(OPERATIONS.iter().position(|op| op.verb == "create-swp"));
         app
@@ -351,6 +353,12 @@ impl Focus {
                     self.select(model::filtered(cat, "").first().copied());
                 }
             });
+        }
+        if self.cat == Category::Modules {
+            egui::CollapsingHeader::new(self.t("Project workspace", "Рабочая область проекта"))
+                .default_open(true)
+                .show(ui, |ui| self.project_editor.ui(ui, self.lang));
+            ui.separator();
         }
         if self.cat == Category::Forms {
             egui::CollapsingHeader::new(self.t("Visual form preview", "Визуальный просмотр форм"))
@@ -723,6 +731,14 @@ pub fn smoke(manifest: Option<&OsStr>) -> bool {
                     return false;
                 }
             }
+        }
+    }
+    for category in [Category::Modules, Category::Forms] {
+        f.cat = category;
+        f.select(model::filtered(category, "").first().copied());
+        let output = ctx.run(egui::RawInput::default(), |ctx| f.show(ctx));
+        if output.shapes.is_empty() {
+            return false;
         }
     }
     for (scale, logical) in [

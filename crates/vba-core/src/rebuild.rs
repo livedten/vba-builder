@@ -133,7 +133,7 @@ fn module_attributes(text: &str) -> Vec<&str> {
         .collect()
 }
 
-fn validate_source(old: &str, new: &str) -> Result<()> {
+pub(crate) fn validate_source(old: &str, new: &str) -> Result<()> {
     if new.contains('\0')
         || module_attributes(old) != module_attributes(new)
         || !new

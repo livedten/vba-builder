@@ -8,6 +8,7 @@ mod focus_ui;
 mod form_designer;
 mod icon_asset;
 mod operations;
+mod project_editor;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows_ui;
 fn main() {

@@ -172,7 +172,7 @@ fn append_handler(body: &str, name: &str) -> Option<String> {
     (next.len() <= LIMIT).then_some(next)
 }
 
-fn highlight(text: &str, normal: Color32, dark: bool) -> LayoutJob {
+pub(crate) fn highlight(text: &str, normal: Color32, dark: bool) -> LayoutJob {
     let mut job = LayoutJob::default();
     let font_id = FontId::monospace(13.);
     let keyword = if dark {

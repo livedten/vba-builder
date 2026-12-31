@@ -352,7 +352,7 @@ fn internal_only_attribute(line: &str) -> bool {
     })
 }
 
-fn attribute_header(code: &str) -> (&str, &str) {
+pub(crate) fn attribute_header(code: &str) -> (&str, &str) {
     let len = code
         .split_inclusive("\r\n")
         .take_while(|line| {
