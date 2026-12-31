@@ -987,6 +987,47 @@ impl LayoutSession {
         })
     }
 
+    /// Editable VBA body, excluding the FRM designer and immutable module attributes.
+    pub fn code_body(&self) -> Result<String> {
+        let frame = parse_frame(&decode(&self.frm, self.code_page)?)?;
+        Ok(attribute_header(&frame.code).1.replace("\r\n", "\n"))
+    }
+
+    /// Stage VBA text without modifying the designer/resource bytes or module attributes.
+    /// This validates container identity and encoding, not VBA syntax or runtime behavior.
+    pub fn stage_code(&self, body: &str) -> Result<Self> {
+        if body.len() > 512 * 1024
+            || body
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
+            || body.lines().any(|line| {
+                let key = line.trim_start().to_ascii_lowercase();
+                key.starts_with("attribute vb_")
+                    && !key.split('=').next().unwrap_or("").contains('.')
+            })
+        {
+            return Err(Error::format(
+                "unsupported form code size, control character or module attribute",
+            ));
+        }
+        let text = rebuild::normalize(&decode(&self.frm, self.code_page)?);
+        let frame = parse_frame(&text)?;
+        let (header, _) = attribute_header(&frame.code);
+        let prefix = text
+            .strip_suffix(&frame.code)
+            .ok_or_else(|| Error::format("form code boundary mismatch"))?;
+        let body = rebuild::normalize(body);
+        let frm = classfile::encoded(&format!("{prefix}{header}{body}"), self.code_page)?;
+        let next = Self::new(frm, self.frx.clone(), self.filename.clone(), self.code_page)?;
+        if next.preview != self.preview
+            || next.structural != self.structural
+            || next.code_body()? != body.replace("\r\n", "\n")
+        {
+            return Err(Error::format("staged VBA body verification failed"));
+        }
+        Ok(next)
+    }
+
     pub fn preview(&self) -> &crate::form_preview::FormPreview {
         &self.preview
     }

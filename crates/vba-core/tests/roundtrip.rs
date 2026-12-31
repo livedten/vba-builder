@@ -2451,3 +2451,52 @@ fn blank_form_and_combined_staging_write_once() {
             .any(|x| x == b"Option Explicit")
     );
 }
+
+#[test]
+fn staged_form_code_preserves_attributes_resources_and_original() {
+    use vba_core::vbeform::LayoutSession;
+    let temp = Temp::new();
+    let form = LayoutSession::blank("UserForm1", "Test", [6000, 4000], false, 1251).unwrap();
+    let original = temp.0.join("original");
+    form.write_new(&original).unwrap();
+    let body =
+        "Option Explicit\n\nPrivate Sub UserForm_Initialize()\n    MsgBox \"Привет\"\nEnd Sub\n";
+    let next = form.stage_code(body).unwrap();
+    assert_eq!(next.code_body().unwrap(), body);
+    assert_eq!(form.code_body().unwrap(), "Option Explicit\n");
+    assert_eq!(form.preview(), next.preview());
+    let saved = temp.0.join("edited");
+    next.write_new(&saved).unwrap();
+    assert_eq!(
+        fs::read(original.join("UserForm1.frx")).unwrap(),
+        fs::read(saved.join("UserForm1.frx")).unwrap()
+    );
+    assert_eq!(
+        LayoutSession::from_pair(
+            &saved.join("UserForm1.frm"),
+            &saved.join("UserForm1.frx"),
+            1251
+        )
+        .unwrap()
+        .code_body()
+        .unwrap(),
+        body
+    );
+    for invalid in [
+        "Attribute VB_Name = \"Other\"\n",
+        "Option Explicit\nAttribute VB_Exposed = True\n",
+        "a\0b",
+        "MsgBox \"😀\"",
+    ] {
+        assert!(form.stage_code(invalid).is_err());
+    }
+    assert!(form.stage_code(&"a".repeat(512 * 1024 + 1)).is_err());
+    let full = vba_core::vbeform::read(
+        &saved.join("UserForm1.frm"),
+        &saved.join("UserForm1.frx"),
+        1251,
+    )
+    .unwrap();
+    assert!(full.starts_with("Attribute VB_Name = \"UserForm1\"\r\n"));
+    assert!(full.contains("Attribute VB_PredeclaredId = True\r\n"));
+}

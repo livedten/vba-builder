@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.14-alpha.1
+
+- Local UserForm VBA body editor with approximate syntax highlighting, line numbers, literal find/replace-all and guarded Initialize/selected CommandButton Click stubs. The FRM designer header and module attributes are protected; code and layout are staged together, and FRX bytes are unchanged for code-only edits. No native VBA compilation or execution.
+
+
 ## 0.9.13-alpha.1 — 2026-12-31
 
 - Focus staged form editing: apply geometry, text, appearance and structural changes in memory, then save one new FRM/FRX pair. Add controls by clicking the canvas; reset to original and preserve prior snapshot on validation failure. Experimental template-free blank UserForm generation with name, caption, client dimensions and modal setting; native import acceptance pending.

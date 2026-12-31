@@ -316,6 +316,7 @@ pub struct Designer {
     blank_size: [i32; 2],
     blank_modal: bool,
     placing: bool,
+    code: crate::code_editor::CodeEditor,
 }
 impl Default for Designer {
     fn default() -> Self {
@@ -352,6 +353,7 @@ impl Default for Designer {
             blank_size: [300, 200],
             blank_modal: false,
             placing: false,
+            code: Default::default(),
         }
     }
 }
@@ -366,6 +368,7 @@ impl Designer {
                         Ok(m) => {
                             self.model = Some(m.model);
                             self.session = m.session;
+                            self.code.load(self.session.as_deref());
                             self.origin = self.session.clone();
                             self.unsaved = false;
                             self.new_blank = false;
@@ -403,6 +406,7 @@ impl Designer {
                             });
                             self.model = Some(result.session.preview().clone());
                             self.session = Some(result.session);
+                            self.code.load(self.session.as_deref());
                             self.saved = result.saved;
                             self.unsaved = !result.saved;
                             self.history = History::default();
@@ -427,7 +431,8 @@ impl Designer {
         let draft_dirty = self.session.as_ref().is_some_and(|s| {
             text_changed(s, &self.text_draft) || style_changed(s, &self.style_draft)
         });
-        let dirty = self.unsaved
+        let dirty = self.code.dirty()
+            || self.unsaved
             || draft_dirty
             || self
                 .model
@@ -491,6 +496,7 @@ impl Designer {
                                 let s = Arc::new(s);
                                 self.model = Some(s.preview().clone());
                                 self.session = Some(Arc::clone(&s));
+                                self.code.load(self.session.as_deref());
                                 self.origin = Some(s);
                                 self.new_blank = true;
                                 self.unsaved = true;
@@ -567,6 +573,7 @@ impl Designer {
             {
                 self.model = None;
                 self.session = None;
+                self.code.load(self.session.as_deref());
                 self.origin = None;
                 self.unsaved = false;
                 self.new_blank = false;
@@ -591,6 +598,7 @@ impl Designer {
             {
                 self.model = None;
                 self.session = None;
+                self.code.load(self.session.as_deref());
                 self.origin = None;
                 self.unsaved = false;
                 self.new_blank = false;
@@ -669,6 +677,18 @@ impl Designer {
         let Some(m) = &mut self.model else {
             return;
         };
+        egui::CollapsingHeader::new(t("VBA code", "Код VBA")).show(ui, |ui| {
+            let button = self
+                .selected
+                .and_then(|i| m.controls.get(i))
+                .filter(|c| c.kind() == "CommandButton" && c.depth == 0)
+                .map(|c| c.name.as_str());
+            self.code.ui(ui, lang, can_edit, button);
+        });
+        let dirty = dirty || self.code.dirty();
+        if self.code.dirty() {
+            self.saved = false;
+        }
         // A gesture is committed on its first effective movement; releasing outside
         // the panel must not merge a subsequent drag into the same undo entry.
         if !ui.input(|i| i.pointer.primary_down()) {
@@ -794,6 +814,7 @@ impl Designer {
                 if let Some(origin) = &self.origin {
                     self.model = Some(origin.preview().clone());
                     self.session = Some(Arc::clone(origin));
+                    self.code.load(self.session.as_deref());
                 }
                 self.unsaved = self.new_blank;
                 self.saved = false;
@@ -1313,6 +1334,7 @@ impl Designer {
                 .style_draft
                 .clone()
                 .filter(|_| style_changed(&source, &self.style_draft));
+            let code = self.code.dirty().then(|| self.code.draft.clone());
             let mut selected = self
                 .selected
                 .and_then(|i| m.controls.get(i).map(|c| c.name.clone()));
@@ -1342,6 +1364,9 @@ impl Designer {
                             Arc::new(current.stage_style(i, &value).map_err(|e| e.to_string())?);
                     }
                     let saved = matches!(&action, WorkAction::Save);
+                    if let Some(code) = code {
+                        current = Arc::new(current.stage_code(&code).map_err(|e| e.to_string())?);
+                    }
                     if let WorkAction::Structure(edit) = action {
                         selected = match &edit {
                             StructureEdit::Add { name, .. } => Some(name.clone()),
