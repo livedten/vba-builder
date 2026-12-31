@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.18-alpha.1
+
+- Focus project workspace opens an editable UserForm directly from its immutable snapshot, with current form code draft; the existing designer, inspector and event editor can apply a verified session and other code drafts as a new project snapshot without temporary files. Same-topology designer stream verification, code page/identity/attribute guards and cache invalidation for actual designer edits remain in force. Cancel discards only the form session, retaining the workspace and its original drafts. Sequential edits to multiple forms are supported; unsupported resource layouts still fail closed.
+
 ## 0.9.17-alpha.1
 
 - Focus workspace: clickable literal project search results (first 100), procedure outline and jumps for Sub, Function and Property accessors, optional lexical completion from VBA keywords and project procedure names at the caret. Unicode character offsets are used for selection; comments/strings and member access are excluded from suggestions. The outline is heuristic, not a VBA parser, type checker or compiler.

@@ -1,5 +1,5 @@
 //! Focus multi-component workspace. Source and drafts stay local and in memory.
-use crate::{code_editor::highlight, navigation, operations::Language};
+use crate::{code_editor::highlight, form_designer::Designer, navigation, operations::Language};
 use eframe::egui::{self, FontId, RichText};
 use std::{
     collections::BTreeMap,
@@ -19,6 +19,7 @@ const LIMIT: usize = 512 * 1024;
 enum JobResult {
     Open(Arc<Workspace>),
     Stage(Arc<Workspace>, Option<String>),
+    Design(usize, Arc<vba_core::vbeform::LayoutSession>),
     Saved(String),
 }
 
@@ -44,6 +45,7 @@ pub struct ProjectEditor {
     generation: u64,
     jump: Option<std::ops::Range<usize>>,
     completion: bool,
+    designer: Option<(usize, Designer)>,
 }
 
 impl ProjectEditor {
@@ -86,6 +88,7 @@ impl ProjectEditor {
                             self.generation = self.generation.wrapping_add(1);
                             self.jump = None;
                             self.completion = false;
+                            self.designer = None;
                             self.work = Some(work);
                             self.drafts.clear();
                             self.tabs.clear();
@@ -109,6 +112,7 @@ impl ProjectEditor {
                             self.generation = self.generation.wrapping_add(1);
                             self.jump = None;
                             self.completion = false;
+                            self.designer = None;
                             self.work = Some(work);
                             self.drafts.clear();
                             self.tabs.clear();
@@ -118,7 +122,10 @@ impl ProjectEditor {
                             if let Some(i) = index {
                                 self.open_tab(i);
                             }
-                            self.message = t("Structure and pending code staged in memory. Save a new file to keep them.", "Структура и черновики кода сохранены в памяти. Запишите новый файл.").into();
+                            self.message = t("Project changes and pending code staged in memory. Save a new file to keep them.", "Изменения проекта и черновики кода сохранены в памяти. Запишите новый файл.").into();
+                        }
+                        Ok(JobResult::Design(index, session)) => {
+                            self.designer = Some((index, Designer::for_workspace(session)));
                         }
                         Ok(JobResult::Saved(message)) => self.message = message,
                         Err(e) => self.message = e,
@@ -134,6 +141,47 @@ impl ProjectEditor {
             }
         }
         let busy = self.worker.is_some();
+        if let Some((index, designer)) = &mut self.designer {
+            let index = *index;
+            if ui
+                .add_enabled(
+                    !busy && !designer.busy(),
+                    egui::Button::new(t(
+                        "Return to project (discard this form session)",
+                        "Вернуться к проекту (отбросить изменения формы)",
+                    )),
+                )
+                .clicked()
+            {
+                self.designer = None;
+                return;
+            }
+            if !self.message.is_empty() {
+                ui.label(&self.message);
+            }
+            if busy {
+                ui.spinner();
+            }
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.push_id(("workspace_designer", self.generation, index), |ui| {
+                    designer.ui(ui, lang)
+                });
+            });
+            if !busy
+                && let Some(session) = designer.take_ready()
+                && let Some(work) = self.work.clone()
+            {
+                let mut others = self.drafts.clone();
+                others.remove(&index);
+                let name = session.preview().name.clone();
+                self.start(move || {
+                    work.stage_form(index, &session, &others)
+                        .map(|w| JobResult::Stage(Arc::new(w), Some(name)))
+                        .map_err(|e| e.to_string())
+                });
+            }
+            return;
+        }
         ui.heading(t("Project workspace", "Рабочая область проекта"));
         ui.label(t(
             "Standalone VBA / SWP · original remains unchanged · no execution",
@@ -429,6 +477,19 @@ impl ProjectEditor {
             if let Some(i) = self.selected {
                 let c = &work.components()[i];
                 ui.label(RichText::new(format!("{} — {}", c.name, c.kind)).strong());
+                if c.kind == Kind::Form && c.editable
+                    && ui.button(t("Open form designer", "Открыть конструктор формы")).clicked()
+                {
+                    let drafts = self.drafts.clone();
+                    let work = work.clone();
+                    self.start(move || {
+                        work.validate_drafts(&drafts).map_err(|e| e.to_string())?;
+                        work.edit_form(i, drafts.get(&i).map(String::as_str))
+                            .map(|session| JobResult::Design(i, Arc::new(session)))
+                            .map_err(|e| e.to_string())
+                    });
+                    return;
+                }
                 if !c.editable {
                     ui.label(t("Read-only component (first 32,768 characters)", "Только чтение (первые 32 768 символов)"));
                 } else if ui.add_enabled(self.drafts.contains_key(&i), egui::Button::new(t("Reset component", "Сбросить компонент"))).clicked() {

@@ -621,13 +621,41 @@ pub(crate) fn prepare_replacement<F: std::io::Read + std::io::Seek>(
     frm: &Path,
     frx: &Path,
 ) -> Result<(String, ResourceEdits)> {
+    let (frame, resources) = read_pair(frm, frx, project.directory.codepage)?;
+    prepare_frame_replacement(source, project, index, frame, resources)
+}
+
+/// The same checked replacement path for immutable in-memory sessions.
+pub(crate) fn prepare_session_replacement<F: std::io::Read + std::io::Seek>(
+    source: &mut cfb::CompoundFile<F>,
+    project: &crate::Project,
+    index: usize,
+    session: &LayoutSession,
+) -> Result<(String, ResourceEdits)> {
+    if session.code_page != project.directory.codepage {
+        return Err(Error::format("form session code page differs from project"));
+    }
+    let (frame, resources) = pair(
+        &decode(&session.frm, session.code_page)?,
+        &session.frx,
+        &session.filename,
+    )?;
+    prepare_frame_replacement(source, project, index, frame, resources)
+}
+
+fn prepare_frame_replacement<F: std::io::Read + std::io::Seek>(
+    source: &mut cfb::CompoundFile<F>,
+    project: &crate::Project,
+    index: usize,
+    frame: Frame,
+    mut resources: Container,
+) -> Result<(String, ResourceEdits)> {
     let module = project
         .sources
         .get(index)
         .filter(|s| s.kind == crate::Kind::Form)
         .ok_or_else(|| Error::format("UserForm index invalid"))?;
     let cp = project.directory.codepage;
-    let (frame, mut resources) = read_pair(frm, frx, cp)?;
     if frame.name != module.name {
         return Err(Error::format(
             "FRM must have the exact existing form identity",
@@ -947,7 +975,10 @@ impl LayoutSession {
     }
 
     pub fn from_project(project: &Path, name: &str) -> Result<Self> {
-        let snapshot = forms::snapshot(project, name)?;
+        Self::from_snapshot(forms::snapshot(project, name)?)
+    }
+
+    pub(crate) fn from_snapshot(snapshot: forms::Snapshot) -> Result<Self> {
         let (frm, frx) = render_pair(&snapshot)?;
         Self::new(
             frm,

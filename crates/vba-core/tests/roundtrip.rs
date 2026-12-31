@@ -2802,3 +2802,135 @@ fn workspace_stage_forms_preserve_original_and_reference_guard() {
     assert_eq!(inspect(&output).unwrap().sources.len(), 3);
     assert_eq!(fs::read(&input).unwrap(), before);
 }
+
+#[test]
+fn workspace_form_sessions_stage_multiple_forms_and_code_atomically() {
+    use std::collections::BTreeMap;
+    use vba_core::{
+        form_preview::{StructureEdit, TextProperty, ToolboxControl},
+        manifest::{Workspace, WorkspaceEdit},
+        vbeform::LayoutSession,
+    };
+    let temp = Temp::new();
+    let input = temp.0.join("original.swp");
+    direct_form_fixture(&input);
+    add_forms_control_reference(&input, 3, true);
+    let original = fs::read(&input).unwrap();
+    let empty = BTreeMap::new();
+    let w = Workspace::open(&input).unwrap();
+    let w = w
+        .stage(
+            &empty,
+            &WorkspaceEdit::AddBlankForm {
+                name: "FirstForm".into(),
+                caption: "Первая".into(),
+            },
+        )
+        .unwrap()
+        .stage(
+            &empty,
+            &WorkspaceEdit::AddBlankForm {
+                name: "SecondForm".into(),
+                caption: "Вторая".into(),
+            },
+        )
+        .unwrap();
+    assert!(w.edit_form(999, None).is_err());
+    let first = w
+        .components()
+        .iter()
+        .position(|c| c.name == "FirstForm")
+        .unwrap();
+    let second = w
+        .components()
+        .iter()
+        .position(|c| c.name == "SecondForm")
+        .unwrap();
+    let module = w
+        .components()
+        .iter()
+        .position(|c| c.kind == Kind::Standard && c.editable)
+        .unwrap();
+    let draft =
+        "Option Explicit\nPrivate Sub CommandButton1_Click()\n    MsgBox \"Привет\"\nEnd Sub\n";
+    let initial = "Option Explicit\n' initial draft\n";
+    let session = w.edit_form(first, Some(initial)).unwrap();
+    assert_eq!(session.code_body().unwrap(), initial);
+    let form = session
+        .stage_structure(&StructureEdit::Add {
+            kind: ToolboxControl::CommandButton,
+            name: "CommandButton1".into(),
+            position: [100, 200],
+            size: [1600, 500],
+        })
+        .unwrap()
+        .stage_text(0, TextProperty::Caption, "Пуск")
+        .unwrap()
+        .stage_code(draft)
+        .unwrap();
+    let other = BTreeMap::from([(
+        module,
+        format!("{}\n' updated", w.components()[module].body),
+    )]);
+    assert!(w.stage_form(second, &form, &empty).is_err());
+    assert!(
+        w.stage_form(first, &form, &BTreeMap::from([(first, "conflict".into())]))
+            .is_err()
+    );
+    assert!(
+        w.stage_form(first, &form, &BTreeMap::from([(module, "' 😀".into())]))
+            .is_err()
+    );
+    let wrong_cp = LayoutSession::blank("FirstForm", "Wrong", [6000, 4000], false, 1252).unwrap();
+    assert!(w.stage_form(first, &wrong_cp, &empty).is_err());
+    assert!(
+        w.edit_form(first, None)
+            .unwrap()
+            .preview()
+            .controls
+            .is_empty()
+    );
+    let staged = w.stage_form(first, &form, &other).unwrap();
+    assert!(staged.staged());
+    assert_eq!(
+        staged.edit_form(first, None).unwrap().preview(),
+        form.preview()
+    );
+    assert_eq!(staged.components()[first].body, draft);
+    assert!(staged.components()[module].body.contains("' updated"));
+    let second_form = staged
+        .edit_form(second, None)
+        .unwrap()
+        .stage_structure(&StructureEdit::Add {
+            kind: ToolboxControl::Label,
+            name: "Label1".into(),
+            position: [200, 200],
+            size: [1000, 350],
+        })
+        .unwrap();
+    let everything = staged.stage_form(second, &second_form, &empty).unwrap();
+    assert_eq!(
+        everything.edit_form(first, None).unwrap().preview(),
+        form.preview()
+    );
+    assert_eq!(
+        everything.edit_form(second, None).unwrap().preview(),
+        second_form.preview()
+    );
+    let output = temp.0.join("new.swp");
+    everything.build(&empty, &output).unwrap();
+    let reopened = Workspace::open(&output).unwrap();
+    assert_eq!(reopened.components()[first].body, draft);
+    assert_eq!(
+        reopened.edit_form(first, None).unwrap().preview(),
+        form.preview()
+    );
+    let tree = temp.0.join("sources");
+    everything.write_sources(&empty, &tree, true).unwrap();
+    let rebuilt = temp.0.join("rebuilt.swp");
+    vba_core::manifest::build_project(&tree.join("workspace-template.swp"), &tree, &rebuilt)
+        .unwrap();
+    assert_eq!(fs::read(&rebuilt).unwrap(), fs::read(&output).unwrap());
+    assert_eq!(fs::read(&input).unwrap(), original);
+    assert!(everything.build(&empty, &output).is_err());
+}

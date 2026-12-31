@@ -482,6 +482,76 @@ impl Workspace {
         Self::from_bytes(bytes, true)
     }
 
+    /// Open an editable form from the immutable workspace, incorporating its current code draft.
+    pub fn edit_form(&self, index: usize, draft: Option<&str>) -> Result<vbeform::LayoutSession> {
+        let component = self
+            .components
+            .get(index)
+            .filter(|c| c.editable && c.kind == Kind::Form)
+            .ok_or_else(|| Error::format("form is missing or read-only"))?;
+        let mut container = cfb::CompoundFile::open(Cursor::new(self.original.as_slice()))?;
+        let snapshot = forms::snapshot_container(&mut container, &component.name)?;
+        let session = vbeform::LayoutSession::from_snapshot(snapshot)?;
+        if let Some(body) = draft {
+            self.replacements(&BTreeMap::from([(index, body.to_owned())]))?;
+            session.stage_code(body)
+        } else {
+            Ok(session)
+        }
+    }
+
+    /// Apply a verified form-pair session and other code drafts as one new snapshot.
+    /// The form session is the sole authority for the target form's code; a duplicate
+    /// target draft is rejected rather than silently overwritten.
+    pub fn stage_form(
+        &self,
+        index: usize,
+        session: &vbeform::LayoutSession,
+        other_drafts: &BTreeMap<usize, String>,
+    ) -> Result<Self> {
+        let component = self
+            .components
+            .get(index)
+            .filter(|c| c.editable && c.kind == Kind::Form && c.name == session.preview().name)
+            .ok_or_else(|| {
+                Error::format("form session target is missing, mismatched or read-only")
+            })?;
+        if other_drafts.contains_key(&index) {
+            return Err(Error::format("conflicting target form code draft"));
+        }
+        let mut replacements = self.replacements(other_drafts)?;
+        let mut container = cfb::CompoundFile::open(Cursor::new(self.original.as_slice()))?;
+        let (code, resource_edits) =
+            vbeform::prepare_session_replacement(&mut container, &self.project, index, session)?;
+        drop(container);
+        // Keep module-level attributes and enforce the same workspace code limits.
+        let body = session.code_body()?;
+        let checked = self.replacements(&BTreeMap::from([(index, body.clone())]))?;
+        let expected = checked
+            .get(&index)
+            .unwrap_or(&self.project.sources[index].text);
+        if rebuild::normalize(expected) != rebuild::normalize(&code) {
+            return Err(Error::format(
+                "form code differs from validated workspace body",
+            ));
+        }
+        if component.body != body {
+            replacements.insert(index, code);
+        }
+        let (bytes, _) = if resource_edits.is_empty() {
+            rebuild::serialize_source_bytes(self.original.clone(), |_| Ok(replacements))?
+        } else {
+            rebuild::serialize_bytes(self.original.clone(), |_| Ok(replacements))?
+        };
+        let bytes = vbeform::apply_resource_edits(bytes, &resource_edits)?;
+        let next = Self::from_bytes(bytes, true)?;
+        let verified = next.edit_form(index, None)?;
+        if verified.preview() != session.preview() || verified.code_body()? != body {
+            return Err(Error::format("staged project form verification failed"));
+        }
+        Ok(next)
+    }
+
     fn replacements(&self, drafts: &BTreeMap<usize, String>) -> Result<BTreeMap<usize, String>> {
         let mut replacements = BTreeMap::new();
         let mut total = 0usize;

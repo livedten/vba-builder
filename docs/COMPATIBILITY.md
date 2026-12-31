@@ -39,3 +39,5 @@ that an artifact downloaded or a ZIP/CFB parser accepted it. Do not mark the
 host supported until all relevant cases pass. A stable 1.0 release requires
 the published compatibility matrix with genuine native-host test evidence,
 regression tests, release packaging and no known critical defects.
+
+The 0.9.18 alpha workspace can stage verified form layout/resources and code together using the same topology-preserving resource replacement. This is format-level regression coverage only, not a passed native host acceptance gate.

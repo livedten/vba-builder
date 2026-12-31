@@ -242,12 +242,14 @@ fn color_property(
 enum WorkAction {
     Apply,
     Save,
+    Commit,
     Structure(StructureEdit),
 }
 struct Staged {
     session: Arc<LayoutSession>,
     selected: Option<String>,
     saved: bool,
+    committed: bool,
 }
 fn text_changed(session: &LayoutSession, draft: &Option<(usize, String)>) -> bool {
     draft.as_ref().is_some_and(|(i, value)| {
@@ -317,6 +319,8 @@ pub struct Designer {
     blank_modal: bool,
     placing: bool,
     code: crate::code_editor::CodeEditor,
+    workspace_mode: bool,
+    ready: Option<Arc<LayoutSession>>,
 }
 impl Default for Designer {
     fn default() -> Self {
@@ -354,10 +358,33 @@ impl Default for Designer {
             blank_modal: false,
             placing: false,
             code: Default::default(),
+            workspace_mode: false,
+            ready: None,
         }
     }
 }
 impl Designer {
+    /// Isolated editor for a form already captured by the project workspace.
+    pub fn for_workspace(session: Arc<LayoutSession>) -> Self {
+        let mut editor = Self {
+            workspace_mode: true,
+            model: Some(session.preview().clone()),
+            session: Some(session.clone()),
+            origin: Some(session),
+            ..Default::default()
+        };
+        editor.code.load(editor.session.as_deref());
+        editor
+    }
+
+    pub fn busy(&self) -> bool {
+        self.rx.is_some() || self.save_rx.is_some()
+    }
+
+    pub fn take_ready(&mut self) -> Option<Arc<LayoutSession>> {
+        self.ready.take()
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, lang: Language) {
         let t = |en, ru| lang.text(en, ru);
         if let Some(rx) = &self.rx {
@@ -405,6 +432,9 @@ impl Designer {
                                     .position(|c| &c.name == name)
                             });
                             self.model = Some(result.session.preview().clone());
+                            if result.committed {
+                                self.ready = Some(result.session.clone());
+                            }
                             self.session = Some(result.session);
                             self.code.load(self.session.as_deref());
                             self.saved = result.saved;
@@ -442,43 +472,51 @@ impl Designer {
         let saving = self.save_rx.is_some();
         let mut requested: Option<WorkAction> = None;
         ui.heading(t("Form Designer", "Конструктор форм"));
-        ui.label(t(
-            "Experimental form editor · new FRM/FRX only · no VBA execution",
-            "Экспериментальный редактор форм · новая пара FRM/FRX · без VBA",
-        ));
-        ui.add_enabled_ui(self.rx.is_none() && !dirty && !saving, |ui| {
-            egui::CollapsingHeader::new(t("New blank UserForm", "Новая пустая UserForm")).show(
-                ui,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Name");
-                        ui.text_edit_singleline(&mut self.blank_name);
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Caption");
-                        ui.text_edit_singleline(&mut self.blank_caption);
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        for (i, key) in ["Width", "Height"].into_iter().enumerate() {
-                            ui.label(key);
-                            ui.add(
-                                egui::DragValue::new(&mut self.blank_size[i])
-                                    .range(15..=1500)
-                                    .suffix(" pt"),
-                            );
-                        }
-                        ui.checkbox(&mut self.blank_modal, "ShowModal");
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(t("Code page", "Кодировка"));
-                        ui.text_edit_singleline(&mut self.cp);
-                    });
-                    if ui
-                        .button(t("Create in memory", "Создать в памяти"))
-                        .clicked()
-                    {
-                        let result =
-                            self.cp
+        ui.label(if self.workspace_mode {
+            t(
+                "Project form · code and designer staged together · no VBA execution",
+                "Форма проекта · код и ресурсы применяются вместе · без выполнения VBA",
+            )
+        } else {
+            t(
+                "Experimental form editor · new FRM/FRX only · no VBA execution",
+                "Экспериментальный редактор форм · новая пара FRM/FRX · без VBA",
+            )
+        });
+        if !self.workspace_mode {
+            ui.add_enabled_ui(self.rx.is_none() && !dirty && !saving, |ui| {
+                egui::CollapsingHeader::new(t("New blank UserForm", "Новая пустая UserForm")).show(
+                    ui,
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Name");
+                            ui.text_edit_singleline(&mut self.blank_name);
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Caption");
+                            ui.text_edit_singleline(&mut self.blank_caption);
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            for (i, key) in ["Width", "Height"].into_iter().enumerate() {
+                                ui.label(key);
+                                ui.add(
+                                    egui::DragValue::new(&mut self.blank_size[i])
+                                        .range(15..=1500)
+                                        .suffix(" pt"),
+                                );
+                            }
+                            ui.checkbox(&mut self.blank_modal, "ShowModal");
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(t("Code page", "Кодировка"));
+                            ui.text_edit_singleline(&mut self.cp);
+                        });
+                        if ui
+                            .button(t("Create in memory", "Создать в памяти"))
+                            .clicked()
+                        {
+                            let result = self
+                                .cp
                                 .parse::<u16>()
                                 .map_err(|e| e.to_string())
                                 .and_then(|cp| {
@@ -491,144 +529,160 @@ impl Designer {
                                     )
                                     .map_err(|e| e.to_string())
                                 });
-                        match result {
-                            Ok(s) => {
-                                let s = Arc::new(s);
-                                self.model = Some(s.preview().clone());
-                                self.session = Some(Arc::clone(&s));
-                                self.code.load(self.session.as_deref());
-                                self.origin = Some(s);
-                                self.new_blank = true;
-                                self.unsaved = true;
-                                self.saved = false;
-                                self.selected = None;
-                                self.history = History::default();
-                                self.group.clear();
-                                self.drag = None;
-                                self.text_draft = None;
-                                self.style_draft = None;
-                                self.placing = false;
-                                self.error.clear();
-                                self.notice.clear();
+                            match result {
+                                Ok(s) => {
+                                    let s = Arc::new(s);
+                                    self.model = Some(s.preview().clone());
+                                    self.session = Some(Arc::clone(&s));
+                                    self.code.load(self.session.as_deref());
+                                    self.origin = Some(s);
+                                    self.new_blank = true;
+                                    self.unsaved = true;
+                                    self.saved = false;
+                                    self.selected = None;
+                                    self.history = History::default();
+                                    self.group.clear();
+                                    self.drag = None;
+                                    self.text_draft = None;
+                                    self.style_draft = None;
+                                    self.placing = false;
+                                    self.error.clear();
+                                    self.notice.clear();
+                                }
+                                Err(e) => self.error = e,
                             }
-                            Err(e) => self.error = e,
                         }
-                    }
-                },
-            );
-            let prev = (
-                self.path.clone(),
-                self.form.clone(),
-                self.cp.clone(),
-                self.pair,
-            );
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(
-                    &mut self.pair,
-                    false,
-                    t("VBA project (.swp/.bin)", "Проект VBA (.swp/.bin)"),
+                    },
                 );
-                ui.selectable_value(&mut self.pair, true, "FRM + FRX");
-            });
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.path)
-                        .desired_width((ui.available_width() - 100.).max(60.))
-                        .hint_text(t("Local file", "Локальный файл")),
-                );
-                if ui.button(t("Browse…", "Обзор…")).clicked() {
-                    let dialog = rfd::FileDialog::new();
-                    let p = if self.pair {
-                        dialog.add_filter("VBE Form", &["frm"]).pick_file()
-                    } else {
-                        dialog.add_filter("VBA", &["swp", "bin", "swb"]).pick_file()
-                    };
-                    if let Some(p) = p {
-                        self.path = p.to_string_lossy().into_owned();
-                    }
-                }
-            });
-            if self.pair {
-                ui.label(t(
-                    "Adjacent .frx must have the same name. Select original code page.",
-                    "Рядом необходим одноимённый .frx. Укажите кодовую страницу.",
-                ));
-                ui.horizontal(|ui| {
-                    ui.label(t("Code page", "Кодировка"));
-                    ui.text_edit_singleline(&mut self.cp);
-                });
-            } else {
-                ui.horizontal(|ui| {
-                    ui.label(t("UserForm name", "Имя UserForm"));
-                    ui.text_edit_singleline(&mut self.form);
-                });
-            }
-            if prev
-                != (
+                let prev = (
                     self.path.clone(),
                     self.form.clone(),
                     self.cp.clone(),
                     self.pair,
-                )
-            {
-                self.model = None;
-                self.session = None;
-                self.code.load(self.session.as_deref());
-                self.origin = None;
-                self.unsaved = false;
-                self.new_blank = false;
-                self.placing = false;
-                self.notice.clear();
-                self.saved = false;
-                self.selected = None;
-                self.group.clear();
-                self.confirm_remove = false;
-                self.text_draft = None;
-                self.style_draft = None;
-                self.history = History::default();
-                self.drag = None;
-                self.error.clear();
-            }
-            if ui
-                .add_enabled(
-                    !self.path.trim().is_empty() && (self.pair || !self.form.trim().is_empty()),
-                    egui::Button::new(t("Open preview", "Открыть предпросмотр")),
-                )
-                .clicked()
-            {
-                self.model = None;
-                self.session = None;
-                self.code.load(self.session.as_deref());
-                self.origin = None;
-                self.unsaved = false;
-                self.new_blank = false;
-                self.placing = false;
-                self.notice.clear();
-                self.saved = false;
-                self.error.clear();
-                self.selected = None;
-                self.group.clear();
-                self.confirm_remove = false;
-                self.text_draft = None;
-                self.style_draft = None;
-                self.history = History::default();
-                self.drag = None;
-                let path = PathBuf::from(&self.path);
-                let name = self.form.clone();
-                let cp = self.cp.parse::<u16>();
-                let pair = self.pair;
-                let (tx, rx) = mpsc::channel();
-                match std::thread::Builder::new().spawn(move || {
-                    let result = if pair {
-                        cp.map_err(|e| e.to_string()).and_then(|cp| {
-                            let frx = path.with_extension("frx");
-                            match LayoutSession::from_pair(&path, &frx, cp) {
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(
+                        &mut self.pair,
+                        false,
+                        t("VBA project (.swp/.bin)", "Проект VBA (.swp/.bin)"),
+                    );
+                    ui.selectable_value(&mut self.pair, true, "FRM + FRX");
+                });
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.path)
+                            .desired_width((ui.available_width() - 100.).max(60.))
+                            .hint_text(t("Local file", "Локальный файл")),
+                    );
+                    if ui.button(t("Browse…", "Обзор…")).clicked() {
+                        let dialog = rfd::FileDialog::new();
+                        let p = if self.pair {
+                            dialog.add_filter("VBE Form", &["frm"]).pick_file()
+                        } else {
+                            dialog.add_filter("VBA", &["swp", "bin", "swb"]).pick_file()
+                        };
+                        if let Some(p) = p {
+                            self.path = p.to_string_lossy().into_owned();
+                        }
+                    }
+                });
+                if self.pair {
+                    ui.label(t(
+                        "Adjacent .frx must have the same name. Select original code page.",
+                        "Рядом необходим одноимённый .frx. Укажите кодовую страницу.",
+                    ));
+                    ui.horizontal(|ui| {
+                        ui.label(t("Code page", "Кодировка"));
+                        ui.text_edit_singleline(&mut self.cp);
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label(t("UserForm name", "Имя UserForm"));
+                        ui.text_edit_singleline(&mut self.form);
+                    });
+                }
+                if prev
+                    != (
+                        self.path.clone(),
+                        self.form.clone(),
+                        self.cp.clone(),
+                        self.pair,
+                    )
+                {
+                    self.model = None;
+                    self.session = None;
+                    self.code.load(self.session.as_deref());
+                    self.origin = None;
+                    self.unsaved = false;
+                    self.new_blank = false;
+                    self.placing = false;
+                    self.notice.clear();
+                    self.saved = false;
+                    self.selected = None;
+                    self.group.clear();
+                    self.confirm_remove = false;
+                    self.text_draft = None;
+                    self.style_draft = None;
+                    self.history = History::default();
+                    self.drag = None;
+                    self.error.clear();
+                }
+                if ui
+                    .add_enabled(
+                        !self.path.trim().is_empty() && (self.pair || !self.form.trim().is_empty()),
+                        egui::Button::new(t("Open preview", "Открыть предпросмотр")),
+                    )
+                    .clicked()
+                {
+                    self.model = None;
+                    self.session = None;
+                    self.code.load(self.session.as_deref());
+                    self.origin = None;
+                    self.unsaved = false;
+                    self.new_blank = false;
+                    self.placing = false;
+                    self.notice.clear();
+                    self.saved = false;
+                    self.error.clear();
+                    self.selected = None;
+                    self.group.clear();
+                    self.confirm_remove = false;
+                    self.text_draft = None;
+                    self.style_draft = None;
+                    self.history = History::default();
+                    self.drag = None;
+                    let path = PathBuf::from(&self.path);
+                    let name = self.form.clone();
+                    let cp = self.cp.parse::<u16>();
+                    let pair = self.pair;
+                    let (tx, rx) = mpsc::channel();
+                    match std::thread::Builder::new().spawn(move || {
+                        let result = if pair {
+                            cp.map_err(|e| e.to_string()).and_then(|cp| {
+                                let frx = path.with_extension("frx");
+                                match LayoutSession::from_pair(&path, &frx, cp) {
+                                    Ok(s) => Ok(Loaded {
+                                        model: s.preview().clone(),
+                                        session: Some(Arc::new(s)),
+                                        notice: String::new(),
+                                    }),
+                                    Err(e) => vba_core::vbeform::preview_pair(&path, &frx, cp)
+                                        .map(|model| Loaded {
+                                            model,
+                                            session: None,
+                                            notice: e.to_string(),
+                                        })
+                                        .map_err(|e| e.to_string()),
+                                }
+                            })
+                        } else {
+                            match LayoutSession::from_project(&path, &name) {
                                 Ok(s) => Ok(Loaded {
                                     model: s.preview().clone(),
                                     session: Some(Arc::new(s)),
                                     notice: String::new(),
                                 }),
-                                Err(e) => vba_core::vbeform::preview_pair(&path, &frx, cp)
+                                Err(e) => vba_core::vbeform::preview_project(&path, &name)
                                     .map(|model| Loaded {
                                         model,
                                         session: None,
@@ -636,31 +690,16 @@ impl Designer {
                                     })
                                     .map_err(|e| e.to_string()),
                             }
-                        })
-                    } else {
-                        match LayoutSession::from_project(&path, &name) {
-                            Ok(s) => Ok(Loaded {
-                                model: s.preview().clone(),
-                                session: Some(Arc::new(s)),
-                                notice: String::new(),
-                            }),
-                            Err(e) => vba_core::vbeform::preview_project(&path, &name)
-                                .map(|model| Loaded {
-                                    model,
-                                    session: None,
-                                    notice: e.to_string(),
-                                })
-                                .map_err(|e| e.to_string()),
-                        }
-                    };
-                    let _ = tx.send(result);
-                }) {
-                    Ok(_) => self.rx = Some(rx),
-                    Err(e) => self.error = e.to_string(),
+                        };
+                        let _ = tx.send(result);
+                    }) {
+                        Ok(_) => self.rx = Some(rx),
+                        Err(e) => self.error = e.to_string(),
+                    }
                 }
-            }
-        });
-        if self.rx.is_some() {
+            });
+        }
+        if self.rx.is_some() || saving {
             ui.spinner();
         }
         if !self.error.is_empty() {
@@ -827,44 +866,59 @@ impl Designer {
                 self.placing = false;
                 return;
             }
-            ui.horizontal(|ui| {
-                ui.label(t("New folder", "Новая папка"));
+            if self.workspace_mode {
                 if ui
                     .add_enabled(
                         !saving,
-                        egui::TextEdit::singleline(&mut self.output)
-                            .desired_width((ui.available_width() - 100.).max(60.)),
+                        egui::Button::new(t(
+                            "Apply code and form to project",
+                            "Применить код и форму к проекту",
+                        )),
                     )
-                    .changed()
-                {
-                    self.saved = false;
-                }
-                if ui
-                    .add_enabled(!saving, egui::Button::new(t("Parent…", "Родитель…")))
                     .clicked()
                 {
-                    if let Some(parent) = rfd::FileDialog::new().pick_folder() {
-                        self.saved = false;
-                        self.output = parent
-                            .join(format!("{}-edited", m.name))
-                            .to_string_lossy()
-                            .into_owned();
-                    }
+                    requested = Some(WorkAction::Commit);
                 }
-            });
-            if ui
-                .add_enabled(
-                    !saving
-                        && (dirty || !edits.is_empty() || self.saved)
-                        && !self.output.trim().is_empty(),
-                    egui::Button::new(t(
-                        "Save all to new FRM + FRX",
-                        "Сохранить всё в новые FRM + FRX",
-                    )),
-                )
-                .clicked()
-            {
-                requested = Some(WorkAction::Save);
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(t("New folder", "Новая папка"));
+                    if ui
+                        .add_enabled(
+                            !saving,
+                            egui::TextEdit::singleline(&mut self.output)
+                                .desired_width((ui.available_width() - 100.).max(60.)),
+                        )
+                        .changed()
+                    {
+                        self.saved = false;
+                    }
+                    if ui
+                        .add_enabled(!saving, egui::Button::new(t("Parent…", "Родитель…")))
+                        .clicked()
+                    {
+                        if let Some(parent) = rfd::FileDialog::new().pick_folder() {
+                            self.saved = false;
+                            self.output = parent
+                                .join(format!("{}-edited", m.name))
+                                .to_string_lossy()
+                                .into_owned();
+                        }
+                    }
+                });
+                if ui
+                    .add_enabled(
+                        !saving
+                            && (dirty || !edits.is_empty() || self.saved)
+                            && !self.output.trim().is_empty(),
+                        egui::Button::new(t(
+                            "Save all to new FRM + FRX",
+                            "Сохранить всё в новые FRM + FRX",
+                        )),
+                    )
+                    .clicked()
+                {
+                    requested = Some(WorkAction::Save);
+                }
             }
             egui::CollapsingHeader::new(t("Toolbox — add/remove controls", "Toolbox — добавить/удалить элементы"))
                 .id_salt("structure_toolbox")
@@ -1364,6 +1418,7 @@ impl Designer {
                             Arc::new(current.stage_style(i, &value).map_err(|e| e.to_string())?);
                     }
                     let saved = matches!(&action, WorkAction::Save);
+                    let committed = matches!(&action, WorkAction::Commit);
                     if let Some(code) = code {
                         current = Arc::new(current.stage_code(&code).map_err(|e| e.to_string())?);
                     }
@@ -1382,6 +1437,7 @@ impl Designer {
                         session: current,
                         selected,
                         saved,
+                        committed,
                     })
                 })()
                 .map_err(|e| e.to_string());
@@ -1539,5 +1595,36 @@ mod tests {
             assert!(!frame.shapes.is_empty());
             assert_eq!(state.model.as_ref().unwrap().controls.len(), 1);
         }
+    }
+    #[test]
+    fn embedded_designer_hands_verified_session_back_once_without_disk_output() {
+        let session =
+            Arc::new(LayoutSession::blank("Demo", "Пример", [6000, 4000], false, 1251).unwrap());
+        let mut editor = Designer::for_workspace(session.clone());
+        assert!(editor.workspace_mode);
+        assert!(editor.output.is_empty());
+        assert!(editor.take_ready().is_none());
+        let staged = Arc::new(session.stage_code("Option Explicit\n' updated\n").unwrap());
+        let (tx, rx) = mpsc::channel();
+        editor.save_rx = Some(rx);
+        tx.send(Ok(Staged {
+            session: staged.clone(),
+            selected: None,
+            saved: false,
+            committed: true,
+        }))
+        .unwrap();
+        let ctx = egui::Context::default();
+        for lang in [Language::Russian, Language::English] {
+            let frame = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| editor.ui(ui, lang));
+            });
+            assert!(!frame.shapes.is_empty());
+        }
+        let ready = editor.take_ready().unwrap();
+        assert_eq!(ready.code_body().unwrap(), staged.code_body().unwrap());
+        assert!(editor.take_ready().is_none());
+        assert!(!editor.saved);
+        assert!(!editor.busy());
     }
 }
