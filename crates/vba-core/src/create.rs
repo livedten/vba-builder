@@ -241,14 +241,70 @@ fn build_format(manifest: &Path, output: &Path, swp: bool) -> Result<Report> {
 
 /// Generate and verify a new container in memory, without writing any output.
 pub(crate) fn serialize(manifest: &Path, swp: bool) -> Result<(Vec<u8>, Report)> {
-    let parent = Path::new(if swp { "/apc/The VBA Project" } else { "/" });
-    let storage = parent.join("VBA");
     file(manifest)?;
     let m: Manifest = toml::from_str(
         &String::from_utf8(rebuild::load(manifest, 1024 * 1024)?)
             .map_err(|_| Error::format("manifest must be UTF-8"))?,
     )
     .map_err(|e| Error::format(format!("invalid creation manifest: {e}")))?;
+    let folder = manifest.parent().unwrap_or(Path::new(".")).join("modules");
+    if !fs::symlink_metadata(&folder)?.is_dir() {
+        return Err(Error::format(
+            "modules must be a regular directory, not a symlink",
+        ));
+    }
+    let cp = m.code_page;
+    serialize_with(m, swp, |spec, kind| {
+        let ext = if kind == Kind::Standard { "bas" } else { "cls" };
+        let path = folder.join(format!("{}.{ext}", spec.name));
+        file(&path)?;
+        if kind == Kind::Standard {
+            add_text(&spec.name, &path)
+        } else {
+            classfile::read(&path, cp, false, &spec.name)
+        }
+    })
+}
+
+/// Generate one standard module without touching the filesystem.
+pub(crate) fn blank_bytes(
+    name: &str,
+    project_id: &str,
+    code_page: u16,
+    swp: bool,
+) -> Result<Vec<u8>> {
+    let first = if name.eq_ignore_ascii_case("Main") {
+        "Module1"
+    } else {
+        "Main"
+    };
+    let m = Manifest {
+        schema_version: 1,
+        name: name.into(),
+        project_id: project_id.into(),
+        code_page,
+        modules: vec![ModuleSpec {
+            name: first.into(),
+            kind: ModuleKind::Standard,
+        }],
+        references: Vec::new(),
+    };
+    serialize_with(m, swp, |spec, _| {
+        Ok(format!(
+            "Attribute VB_Name = \"{}\"\r\nOption Explicit\r\n",
+            spec.name
+        ))
+    })
+    .map(|(bytes, _)| bytes)
+}
+
+fn serialize_with(
+    m: Manifest,
+    swp: bool,
+    load: impl Fn(&ModuleSpec, Kind) -> Result<String>,
+) -> Result<(Vec<u8>, Report)> {
+    let parent = Path::new(if swp { "/apc/The VBA Project" } else { "/" });
+    let storage = parent.join("VBA");
     if m.schema_version != 1
         || m.modules.is_empty()
         || m.modules.len() > 4096
@@ -261,12 +317,6 @@ pub(crate) fn serialize(manifest: &Path, swp: bool) -> Result<(Vec<u8>, Report)>
     portable_name(&m.name)?;
     crate::encoding(m.code_page)?;
     let id = guid(&m.project_id)?;
-    let folder = manifest.parent().unwrap_or(Path::new(".")).join("modules");
-    if !fs::symlink_metadata(&folder)?.is_dir() {
-        return Err(Error::format(
-            "modules must be a regular directory, not a symlink",
-        ));
-    }
     let mut seen = BTreeSet::from([m.name.to_ascii_lowercase()]);
     let mut names = Vec::new();
     let mut texts = Vec::new();
@@ -277,19 +327,14 @@ pub(crate) fn serialize(manifest: &Path, swp: bool) -> Result<(Vec<u8>, Report)>
         if !seen.insert(spec.name.to_ascii_lowercase()) {
             return Err(Error::format("duplicate module or project name"));
         }
-        let (kind, ext) = match spec.kind {
-            ModuleKind::Standard => (Kind::Standard, "bas"),
-            ModuleKind::Class => (Kind::Class, "cls"),
+        let kind = match spec.kind {
+            ModuleKind::Standard => Kind::Standard,
+            ModuleKind::Class => Kind::Class,
         };
-        let path = folder.join(format!("{}.{ext}", spec.name));
-        file(&path)?;
-        let text = if kind == Kind::Standard {
-            add_text(&spec.name, &path)?
-        } else {
-            let code = classfile::read(&path, m.code_page, false, &spec.name)?;
-            classfile::validate_new_class(&code, &spec.name)?;
-            code
-        };
+        let text = load(spec, kind)?;
+        if kind == Kind::Class {
+            classfile::validate_new_class(&text, &spec.name)?;
+        }
         if text.contains('\0') {
             return Err(Error::format("NUL in source"));
         }

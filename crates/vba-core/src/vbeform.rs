@@ -503,7 +503,16 @@ pub(crate) fn prepare_import(
     code_page: u16,
     name: &str,
 ) -> Result<forms::Snapshot> {
-    let (frame, mut resources) = read_pair(frm, frx, code_page)?;
+    let (frame, resources) = read_pair(frm, frx, code_page)?;
+    import_frame(frame, resources, code_page, name)
+}
+
+fn import_frame(
+    frame: Frame,
+    mut resources: Container,
+    code_page: u16,
+    name: &str,
+) -> Result<forms::Snapshot> {
     if frame.name != name {
         return Err(Error::format(
             "FRM filename and internal form identity differ",
@@ -1026,6 +1035,18 @@ impl LayoutSession {
             return Err(Error::format("staged VBA body verification failed"));
         }
         Ok(next)
+    }
+
+    pub(crate) fn code_page(&self) -> u16 {
+        self.code_page
+    }
+    pub(crate) fn import_snapshot(&self) -> Result<forms::Snapshot> {
+        let (frame, resources) = pair(
+            &decode(&self.frm, self.code_page)?,
+            &self.frx,
+            &self.filename,
+        )?;
+        import_frame(frame, resources, self.code_page, &self.preview.name)
     }
 
     pub fn preview(&self) -> &crate::form_preview::FormPreview {

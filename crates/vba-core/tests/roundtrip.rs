@@ -2623,3 +2623,182 @@ fn workspace_rejects_bad_drafts_and_invalid_full_export_before_output() {
         1
     );
 }
+
+#[test]
+fn workspace_create_and_stage_structure_without_files() {
+    use std::collections::BTreeMap;
+    use vba_core::manifest::{Workspace, WorkspaceEdit, build_project};
+    let temp = Temp::new();
+    let empty = BTreeMap::new();
+    let w = Workspace::blank(
+        "NewProject",
+        "12345678-9abc-4def-8123-456789abcdef",
+        1251,
+        true,
+    )
+    .unwrap();
+    assert!(w.staged());
+    assert_eq!(w.components().len(), 1);
+    assert!(!w.has_forms_reference());
+    let drafts = BTreeMap::from([(0, "Option Explicit\n' Пользовательский код\n".into())]);
+    let a = w
+        .stage(
+            &drafts,
+            &WorkspaceEdit::AddModule {
+                name: "Settings".into(),
+                class: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(w.components().len(), 1);
+    assert_eq!(a.components().len(), 2);
+    assert!(a.components()[0].body.contains("Пользовательский код"));
+    assert_eq!(a.components()[1].kind, Kind::Class);
+    assert!(
+        a.stage(
+            &empty,
+            &WorkspaceEdit::AddModule {
+                name: "settings".into(),
+                class: false
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        a.stage(
+            &empty,
+            &WorkspaceEdit::AddModule {
+                name: "NUL".into(),
+                class: false
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        a.stage(
+            &empty,
+            &WorkspaceEdit::AddBlankForm {
+                name: "Dialog".into(),
+                caption: "Demo".into()
+            }
+        )
+        .is_err()
+    );
+    let reference = BTreeMap::from([(0, "Option Explicit\nDim obj As Settings\n".into())]);
+    assert!(
+        a.stage(
+            &reference,
+            &WorkspaceEdit::Rename {
+                old: "Settings".into(),
+                new: "Config".into()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        a.stage(
+            &reference,
+            &WorkspaceEdit::Remove {
+                name: "Settings".into()
+            }
+        )
+        .is_err()
+    );
+    let b = a
+        .stage(
+            &empty,
+            &WorkspaceEdit::Rename {
+                old: "Settings".into(),
+                new: "Config".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(b.components()[1].name, "Config");
+    let c = b
+        .stage(
+            &empty,
+            &WorkspaceEdit::AddModule {
+                name: "Helpers".into(),
+                class: false,
+            },
+        )
+        .unwrap();
+    let d = c
+        .stage(
+            &empty,
+            &WorkspaceEdit::Remove {
+                name: "Helpers".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(d.components().len(), 2);
+    assert_eq!(c.components().len(), 3);
+    let output = temp.0.join("created.swp");
+    d.build(&empty, &output).unwrap();
+    let project = inspect(&output).unwrap();
+    assert_eq!(project.sources[1].name, "Config");
+    let tree = temp.0.join("tree");
+    d.write_sources(&empty, &tree, true).unwrap();
+    let from_tree = temp.0.join("from-tree.swp");
+    assert_eq!(
+        build_project(&tree.join("workspace-template.swp"), &tree, &from_tree)
+            .unwrap()
+            .changed,
+        0
+    );
+    assert_eq!(fs::read(from_tree).unwrap(), fs::read(&output).unwrap());
+    assert!(d.build(&empty, &output).is_err());
+    assert!(Workspace::blank("Bad Project", "bad", 1251, false).is_err());
+    let raw = Workspace::blank(
+        "RawProject",
+        "12345678-9abc-4def-8123-456789abcdef",
+        1251,
+        false,
+    )
+    .unwrap();
+    let raw_tree = temp.0.join("raw-tree");
+    raw.write_sources(&empty, &raw_tree, true).unwrap();
+    assert!(raw_tree.join("workspace-template.bin").is_file());
+}
+
+#[test]
+fn workspace_stage_forms_preserve_original_and_reference_guard() {
+    use std::collections::BTreeMap;
+    use vba_core::manifest::{Workspace, WorkspaceEdit};
+    let temp = Temp::new();
+    let input = temp.0.join("original.swp");
+    direct_form_fixture(&input);
+    add_forms_control_reference(&input, 3, true);
+    let before = fs::read(&input).unwrap();
+    let w = Workspace::open(&input).unwrap();
+    let empty = BTreeMap::new();
+    assert!(w.has_forms_reference());
+    let a = w
+        .stage(
+            &empty,
+            &WorkspaceEdit::AddBlankForm {
+                name: "DemoForm".into(),
+                caption: "Новая форма".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(a.components().len(), 4);
+    assert_eq!(a.components()[3].kind, Kind::Form);
+    let tree = temp.0.join("forms-tree");
+    a.write_sources(&empty, &tree, true).unwrap();
+    assert!(tree.join("forms/DemoForm.frm").is_file());
+    assert!(tree.join("forms/DemoForm.frx").is_file());
+    let b = a
+        .stage(
+            &empty,
+            &WorkspaceEdit::Remove {
+                name: "DemoForm".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(b.components().len(), 3);
+    let output = temp.0.join("edited.swp");
+    b.build(&empty, &output).unwrap();
+    assert_eq!(inspect(&output).unwrap().sources.len(), 3);
+    assert_eq!(fs::read(&input).unwrap(), before);
+}

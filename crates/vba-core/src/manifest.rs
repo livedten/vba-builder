@@ -304,6 +304,30 @@ pub struct Workspace {
     original: Vec<u8>,
     project: Project,
     components: Vec<WorkspaceComponent>,
+    staged: bool,
+}
+
+/// Bounded structural operations. Form rename remains unsupported.
+pub enum WorkspaceEdit {
+    AddModule {
+        name: String,
+        class: bool,
+    },
+    AddBlankForm {
+        name: String,
+        caption: String,
+    },
+    ImportForm {
+        frm: std::path::PathBuf,
+        frx: std::path::PathBuf,
+    },
+    Remove {
+        name: String,
+    },
+    Rename {
+        old: String,
+        new: String,
+    },
 }
 
 pub struct WorkspaceComponent {
@@ -319,18 +343,23 @@ const EDIT_LIMIT: usize = 512 * 1024;
 impl Workspace {
     pub fn open(path: &Path) -> Result<Self> {
         regular(path)?;
-        let original = rebuild::load(path, MAX_FILE)?;
+        Self::from_bytes(rebuild::load(path, MAX_FILE)?, false)
+    }
+
+    fn from_bytes(original: Vec<u8>, staged: bool) -> Result<Self> {
         let mut c = cfb::CompoundFile::open(Cursor::new(original.as_slice()))?;
         let project = inspect_container(&mut c)?;
         drop(c);
         let components = project
             .sources
             .iter()
-            .map(|source| {
+            .enumerate()
+            .map(|(i, source)| {
                 let code = rebuild::normalize(&source.text);
                 let (header, body) = vbeform::attribute_header(&code);
                 let editable = matches!(source.kind, Kind::Standard | Kind::Class | Kind::Form)
                     && code.starts_with(&format!("Attribute VB_Name = \"{}\"\r\n", source.name))
+                    && !project.directory.modules[i].readonly
                     && !header.is_empty()
                     && body.len() <= EDIT_LIMIT;
                 WorkspaceComponent {
@@ -345,6 +374,7 @@ impl Workspace {
             original,
             project,
             components,
+            staged,
         })
     }
 
@@ -356,6 +386,100 @@ impl Workspace {
     }
     pub fn components(&self) -> &[WorkspaceComponent] {
         &self.components
+    }
+
+    pub fn blank(name: &str, project_id: &str, code_page: u16, swp: bool) -> Result<Self> {
+        Self::from_bytes(
+            crate::create::blank_bytes(name, project_id, code_page, swp)?,
+            true,
+        )
+    }
+
+    pub fn staged(&self) -> bool {
+        self.staged
+    }
+    pub fn has_forms_reference(&self) -> bool {
+        self.project.directory.has_forms_reference
+    }
+
+    /// Build a new verified snapshot with all pending code edits and exactly one
+    /// structural action. No files are created; failure leaves the old workspace intact.
+    pub fn stage(&self, drafts: &BTreeMap<usize, String>, edit: &WorkspaceEdit) -> Result<Self> {
+        let replacements = self.replacements(drafts)?;
+        // Conservative textual guard: do not remove/rename a name referenced
+        // in other modules or (for rename) in its own code body. No compiler or
+        // reference analysis is implied; indirect references still need review.
+        let reference = match edit {
+            WorkspaceEdit::Remove { name } => Some((name.as_str(), true)),
+            WorkspaceEdit::Rename { old, .. } => Some((old.as_str(), false)),
+            _ => None,
+        };
+        if let Some((name, removing)) = reference {
+            let lower = name.to_ascii_lowercase();
+            for (i, source) in self.project.sources.iter().enumerate() {
+                let target = source.name.eq_ignore_ascii_case(name);
+                if target && removing {
+                    continue;
+                }
+                let text = replacements.get(&i).unwrap_or(&source.text);
+                let normalized = rebuild::normalize(text);
+                let body = vbeform::attribute_header(&normalized).1;
+                if body.to_ascii_lowercase().contains(&lower) {
+                    return Err(Error::format(format!(
+                        "possible reference in {}; review source before editing structure",
+                        source.name
+                    )));
+                }
+            }
+        }
+        let (baseline, _) =
+            rebuild::serialize_source_bytes(self.original.clone(), |_| Ok(replacements))?;
+        let form;
+        let action = match edit {
+            WorkspaceEdit::AddModule { name, class } => {
+                if !portable(name) {
+                    return Err(Error::format("non-portable component name"));
+                }
+                crate::structure::Edit::AddGenerated {
+                    name,
+                    class: *class,
+                }
+            }
+            WorkspaceEdit::AddBlankForm { name, caption } => {
+                form = vbeform::LayoutSession::blank(
+                    name,
+                    caption,
+                    [6000, 4000],
+                    false,
+                    self.code_page(),
+                )?;
+                crate::structure::Edit::AddSessionForm { session: &form }
+            }
+            WorkspaceEdit::ImportForm { frm, frx } => crate::structure::Edit::AddVbeForm {
+                frm,
+                frx,
+                code_page: self.code_page(),
+            },
+            WorkspaceEdit::Remove { name } => {
+                let component = self
+                    .components
+                    .iter()
+                    .find(|c| c.name.eq_ignore_ascii_case(name))
+                    .ok_or_else(|| Error::format("component not found"))?;
+                crate::structure::Edit::Remove {
+                    name,
+                    form: component.kind == Kind::Form,
+                }
+            }
+            WorkspaceEdit::Rename { old, new } => {
+                if !portable(new) {
+                    return Err(Error::format("non-portable component name"));
+                }
+                crate::structure::Edit::Rename { old, new }
+            }
+        };
+        let (bytes, _) = crate::structure::run_bytes(baseline, action)?;
+        Self::from_bytes(bytes, true)
     }
 
     fn replacements(&self, drafts: &BTreeMap<usize, String>) -> Result<BTreeMap<usize, String>> {
@@ -455,6 +579,14 @@ impl Workspace {
                 .ok_or_else(|| Error::format("manifest path has no parent"))?;
             fs::create_dir_all(parent)?;
             rebuild::write_output(&path, &bytes)?;
+        }
+        if self.staged {
+            let filename = if self.project.storage.starts_with("/apc") {
+                "workspace-template.swp"
+            } else {
+                "workspace-template.bin"
+            };
+            rebuild::write_output(&out.join(filename), &self.original)?;
         }
         rebuild::write_output(&out.join(MANIFEST), config.as_bytes())?;
         Ok(manifest)

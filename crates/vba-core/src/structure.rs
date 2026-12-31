@@ -18,7 +18,14 @@ pub struct Report {
     pub bytes: usize,
 }
 
-enum Edit<'a> {
+pub(crate) enum Edit<'a> {
+    AddGenerated {
+        name: &'a str,
+        class: bool,
+    },
+    AddSessionForm {
+        session: &'a vbeform::LayoutSession,
+    },
     Add {
         name: &'a str,
         source: &'a Path,
@@ -636,8 +643,14 @@ fn install_form(
 }
 
 fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
+    let (bytes, report) = run_bytes(rebuild::load(template, MAX_FILE)?, edit)?;
+    rebuild::write_output(output, &bytes)?;
+    Ok(report)
+}
+
+pub(crate) fn run_bytes(original: Vec<u8>, edit: Edit<'_>) -> Result<(Vec<u8>, Report)> {
     // Use the already-tested template serializer to clear all performance caches and verify preservation.
-    let (baseline, _) = rebuild::serialize(template, |_| Ok(BTreeMap::new()))?;
+    let (baseline, _) = rebuild::serialize_bytes(original, |_| Ok(BTreeMap::new()))?;
     let mut c = cfb::CompoundFile::open(Cursor::new(baseline.clone()))?;
     let p = inspect_container(&mut c)?;
     let parent = p
@@ -662,6 +675,52 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
     let mut removed_designer = None;
     let mut imported_form = None;
     match edit {
+        Edit::AddGenerated { name, class } => {
+            ensure_available(&c, &p, name)?;
+            if names.len() >= 4096 {
+                return Err(Error::format("module limit exceeded"));
+            }
+            host_guard(&mut c, parent, &[name])?;
+            edited_kind = if class { Kind::Class } else { Kind::Standard };
+            let mut text = format!("Attribute VB_Name = \"{name}\"\r\n");
+            if class {
+                text.push_str("Attribute VB_GlobalNameSpace = False\r\nAttribute VB_Creatable = False\r\nAttribute VB_PredeclaredId = False\r\nAttribute VB_Exposed = False\r\n");
+                crate::classfile::validate_new_class(&text, name)?;
+            }
+            text.push_str("Option Explicit\r\n");
+            names.push(name.to_owned());
+            texts.push(text.clone());
+            kinds.push(edited_kind);
+            new_name = Some(name);
+            new_code = Some(text);
+        }
+        Edit::AddSessionForm { session } => {
+            let name = &session.preview().name;
+            if cp != session.code_page() || !d.has_forms_reference {
+                return Err(Error::format(
+                    "target requires matching code page and Microsoft Forms REFERENCECONTROL",
+                ));
+            }
+            ensure_available(&c, &p, name)?;
+            if names.len() >= 4096 {
+                return Err(Error::format("module limit exceeded"));
+            }
+            host_guard(&mut c, parent, &[name])?;
+            let snapshot = session.import_snapshot()?;
+            let mut record = Vec::new();
+            module_record(&mut record, name, Kind::Form);
+            edited_kind = Kind::Form;
+            names.push(name.to_owned());
+            texts.push(snapshot.code.clone());
+            kinds.push(edited_kind);
+            new_name = Some(name);
+            new_code = Some(snapshot.code.clone());
+            imported_form = Some(FormImport {
+                snapshot,
+                record,
+                code_state_bits: 0,
+            });
+        }
         Edit::Add {
             name,
             source,
@@ -942,12 +1001,12 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<Report> {
         }
         preserved_streams += 1;
     }
-    rebuild::write_output(output, &bytes)?;
-    Ok(Report {
+    let report = Report {
         modules: names.len(),
         preserved_streams,
         bytes: bytes.len(),
-    })
+    };
+    Ok((bytes, report))
 }
 
 /// Import an existing compatible UserForm from a second standalone VBA project.

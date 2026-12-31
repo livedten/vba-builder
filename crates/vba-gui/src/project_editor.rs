@@ -9,12 +9,16 @@ use std::{
         mpsc::{self, Receiver, TryRecvError},
     },
 };
-use vba_core::{Kind, manifest::Workspace};
+use vba_core::{
+    Kind,
+    manifest::{Workspace, WorkspaceEdit},
+};
 
 const LIMIT: usize = 512 * 1024;
 
 enum JobResult {
     Open(Arc<Workspace>),
+    Stage(Arc<Workspace>, Option<String>),
     Saved(String),
 }
 
@@ -32,12 +36,20 @@ pub struct ProjectEditor {
     worker: Option<Receiver<Result<JobResult, String>>>,
     message: String,
     confirm_discard: bool,
+    new_name: String,
+    new_cp: String,
+    raw_project: bool,
+    component_name: String,
+    confirm_remove: bool,
 }
 
 impl ProjectEditor {
     fn open_tab(&mut self, i: usize) {
         if !self.tabs.contains(&i) {
             self.tabs.push(i);
+        }
+        if self.selected != Some(i) {
+            self.confirm_remove = false;
         }
         self.selected = Some(i);
     }
@@ -79,6 +91,21 @@ impl ProjectEditor {
                             self.message =
                                 t("Project opened in memory.", "Проект открыт в памяти.").into();
                         }
+                        Ok(JobResult::Stage(work, selected)) => {
+                            let index = selected.as_ref().and_then(|name| {
+                                work.components().iter().position(|c| &c.name == name)
+                            });
+                            self.work = Some(work);
+                            self.drafts.clear();
+                            self.tabs.clear();
+                            self.selected = None;
+                            self.confirm_discard = false;
+                            self.confirm_remove = false;
+                            if let Some(i) = index {
+                                self.open_tab(i);
+                            }
+                            self.message = t("Structure and pending code staged in memory. Save a new file to keep them.", "Структура и черновики кода сохранены в памяти. Запишите новый файл.").into();
+                        }
                         Ok(JobResult::Saved(message)) => self.message = message,
                         Err(e) => self.message = e,
                     }
@@ -111,7 +138,8 @@ impl ProjectEditor {
                     self.input = p.to_string_lossy().into_owned();
                 }
             });
-            if !self.drafts.is_empty() {
+            let unsaved = !self.drafts.is_empty() || self.work.as_ref().is_some_and(|w| w.staged());
+            if unsaved {
                 ui.checkbox(
                     &mut self.confirm_discard,
                     t(
@@ -122,8 +150,7 @@ impl ProjectEditor {
             }
             if ui
                 .add_enabled(
-                    !self.input.trim().is_empty()
-                        && (self.drafts.is_empty() || self.confirm_discard),
+                    !self.input.trim().is_empty() && (!unsaved || self.confirm_discard),
                     egui::Button::new(t("Open project", "Открыть проект")),
                 )
                 .clicked()
@@ -135,6 +162,46 @@ impl ProjectEditor {
                         .map_err(|e| e.to_string())
                 });
             }
+            egui::CollapsingHeader::new(t("New project", "Новый проект")).show(ui, |ui| {
+                if self.new_name.is_empty() {
+                    self.new_name = "NewProject".into();
+                }
+                if self.new_cp.is_empty() {
+                    self.new_cp = "1251".into();
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(t("Project name", "Имя проекта"));
+                    ui.add(egui::TextEdit::singleline(&mut self.new_name).desired_width(140.));
+                    ui.label(t("Code page", "Кодовая страница"));
+                    ui.add(egui::TextEdit::singleline(&mut self.new_cp).desired_width(55.));
+                    ui.checkbox(
+                        &mut self.raw_project,
+                        t("Raw BIN instead of SWP", "BIN вместо SWP"),
+                    );
+                });
+                if ui
+                    .add_enabled(
+                        !unsaved || self.confirm_discard,
+                        egui::Button::new(t("Create in memory", "Создать в памяти")),
+                    )
+                    .clicked()
+                {
+                    let name = self.new_name.clone();
+                    let cp = self.new_cp.parse::<u16>();
+                    let swp = !self.raw_project;
+                    self.start(move || {
+                        let cp = cp.map_err(|e| e.to_string())?;
+                        let id = random_guid()?;
+                        Workspace::blank(&name, &id, cp, swp)
+                            .map(|w| JobResult::Open(Arc::new(w)))
+                            .map_err(|e| e.to_string())
+                    });
+                }
+                ui.label(t(
+                    "New project starts with one standard module, no references.",
+                    "Новый проект содержит один стандартный модуль, без ссылок.",
+                ));
+            });
         });
         if busy {
             ui.spinner();
@@ -153,6 +220,57 @@ impl ProjectEditor {
             t("changed", "изменено")
         ));
         ui.add_enabled_ui(!busy, |ui| {
+            if work.staged() { ui.label(t("Staged snapshot; source export includes its matching template.", "Изменённый снимок; экспорт исходников включает соответствующий шаблон.")); }
+            egui::CollapsingHeader::new(t("Project structure", "Структура проекта")).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(t("New component name", "Имя нового компонента"));
+                    ui.add(egui::TextEdit::singleline(&mut self.component_name).desired_width(150.));
+                });
+                let mut action = None;
+                let name = self.component_name.trim().to_owned();
+                let named = !name.is_empty();
+                let forms = work.has_forms_reference();
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(named, egui::Button::new(t("Add module", "Добавить модуль"))).clicked() {
+                        action = Some((WorkspaceEdit::AddModule { name: name.clone(), class: false }, Some(name.clone())));
+                    }
+                    if ui.add_enabled(named, egui::Button::new(t("Add class", "Добавить класс"))).clicked() {
+                        action = Some((WorkspaceEdit::AddModule { name: name.clone(), class: true }, Some(name.clone())));
+                    }
+                    if ui.add_enabled(named && forms, egui::Button::new(t("Add blank form", "Добавить пустую форму"))).clicked() {
+                        action = Some((WorkspaceEdit::AddBlankForm { name: name.clone(), caption: name.clone() }, Some(name.clone())));
+                    }
+                    if ui.add_enabled(forms, egui::Button::new(t("Import FRM/FRX", "Импорт FRM/FRX"))).clicked()
+                        && let Some(frm) = rfd::FileDialog::new().add_filter("VBA form", &["frm"]).pick_file() {
+                        let frx = frm.with_extension("frx");
+                        let selected = frm.file_stem().and_then(|n| n.to_str()).map(str::to_owned);
+                        action = Some((WorkspaceEdit::ImportForm { frm, frx }, selected));
+                    }
+                });
+                if !forms { ui.label(t("Forms require the target's existing Microsoft Forms REFERENCECONTROL.", "Для форм нужна существующая ссылка Microsoft Forms REFERENCECONTROL.")); }
+                if let Some(c) = self.selected.and_then(|i| work.components().get(i)) {
+                    ui.label(format!("{}: {}", t("Selected", "Выбран"), c.name));
+                    let rename = c.editable && matches!(c.kind, Kind::Standard | Kind::Class);
+                    let remove = c.editable && matches!(c.kind, Kind::Standard | Kind::Class | Kind::Form);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add_enabled(named && rename, egui::Button::new(t("Rename to entered name", "Переименовать в указанное имя"))).clicked() {
+                            action = Some((WorkspaceEdit::Rename { old: c.name.clone(), new: name.clone() }, Some(name)));
+                        }
+                        ui.checkbox(&mut self.confirm_remove, t("Confirm removal of selected component", "Подтвердить удаление выбранного компонента"));
+                        if ui.add_enabled(remove && self.confirm_remove && work.components().len() > 1, egui::Button::new(t("Remove selected", "Удалить выбранный"))).clicked() {
+                            action = Some((WorkspaceEdit::Remove { name: c.name.clone() }, None));
+                        }
+                    });
+                }
+                ui.label(t("Stages all pending code; possible references block rename or removal. Form rename is unsupported.", "Применяет все черновики; возможные ссылки блокируют удаление и переименование. Переименование форм не поддерживается."));
+                if let Some((edit, selected)) = action {
+                    let work = work.clone();
+                    let drafts = self.drafts.clone();
+                    self.confirm_remove = false;
+                    self.start(move || work.stage(&drafts, &edit).map(|w| JobResult::Stage(Arc::new(w), selected)).map_err(|e| e.to_string()));
+                }
+            });
+            if self.worker.is_some() { return; }
             ui.horizontal_wrapped(|ui| {
                 ui.label(t("Search project", "Поиск по проекту"));
                 ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(140.));
@@ -247,6 +365,7 @@ impl ProjectEditor {
                         .selectable_label(self.selected == Some(i), label)
                         .clicked()
                     {
+                        self.confirm_remove = false;
                         self.selected = Some(i);
                     }
                     if ui
@@ -436,6 +555,22 @@ impl ProjectEditor {
             }
         });
     }
+}
+
+fn random_guid() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
 }
 
 /// Literal replacement is atomic across all editable components.
