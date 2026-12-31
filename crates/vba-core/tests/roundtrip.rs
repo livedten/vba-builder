@@ -2245,3 +2245,77 @@ fn preview_native_pair_matches_project_and_keeps_bytes() {
         pair_before
     );
 }
+
+#[test]
+fn toolbox_writes_new_native_pair_and_preserves_input() {
+    use vba_core::{
+        form_preview::{StructureEdit, ToolboxControl},
+        vbeform,
+    };
+    let temp = Temp::new();
+    let input = temp.0.join("flat.swp");
+    direct_form_fixture(&input);
+    {
+        let mut c = cfb::open_rw(&input).unwrap();
+        // Remove synthetic nested resources for a strictly flat form.
+        c.remove_storage_all("/apc/Dialog/i01").unwrap();
+        c.remove_storage_all("/apc/Dialog/empty").unwrap();
+        let mut f = vec![0, 4, 16, 0];
+        f.extend(0x08000048u32.to_le_bytes());
+        f.extend(9u32.to_le_bytes());
+        f.extend(0x8004u32.to_le_bytes());
+        f.extend(32000u32.to_le_bytes());
+        f.extend([0; 8]); // empty site array
+        for (path, data) in [("/apc/Dialog/f", f), ("/apc/Dialog/o", Vec::new())] {
+            let mut s = c.open_stream(path).unwrap();
+            s.set_len(0).unwrap();
+            s.write_all(&data).unwrap();
+        }
+        c.flush().unwrap();
+    }
+    let original = fs::read(&input).unwrap();
+    let session = vbeform::LayoutSession::from_project(&input, "Dialog").unwrap();
+    assert!(session.structure_supported());
+    let first = temp.0.join("first");
+    let edit = StructureEdit::Add {
+        kind: ToolboxControl::CommandButton,
+        name: "CommandButton1".into(),
+        position: [200, 200],
+        size: [1600, 500],
+    };
+    session.save_structure(&edit, &first).unwrap();
+    let frm = first.join("Dialog.frm");
+    let frx = first.join("Dialog.frx");
+    let before = (fs::read(&frm).unwrap(), fs::read(&frx).unwrap());
+    assert!(session.save_structure(&edit, &first).is_err());
+    let next = vbeform::LayoutSession::from_pair(&frm, &frx, 1251).unwrap();
+    assert!(next.structure_supported());
+    assert_eq!(next.preview().controls[0].name, "CommandButton1");
+    let second = temp.0.join("second");
+    next.save_structure(&StructureEdit::Remove { index: 0 }, &second)
+        .unwrap();
+    assert!(
+        vbeform::preview_pair(&second.join("Dialog.frm"), &second.join("Dialog.frx"), 1251)
+            .unwrap()
+            .controls
+            .is_empty()
+    );
+    assert_eq!(fs::read(second.join("Dialog.frm")).unwrap(), before.0);
+    assert_eq!((fs::read(&frm).unwrap(), fs::read(&frx).unwrap()), before);
+    assert_eq!(fs::read(&input).unwrap(), original);
+    // A code reference prevents removal (including a handler name).
+    let text = fs::read_to_string(&frm).unwrap();
+    fs::write(
+        &frm,
+        format!("{text}\r\nPrivate Sub CommandButton1_Click()\r\nEnd Sub\r\n"),
+    )
+    .unwrap();
+    let referenced = vbeform::LayoutSession::from_pair(&frm, &frx, 1251).unwrap();
+    let blocked = temp.0.join("blocked");
+    assert!(
+        referenced
+            .save_structure(&StructureEdit::Remove { index: 0 }, &blocked)
+            .is_err()
+    );
+    assert!(!blocked.exists());
+}

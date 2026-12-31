@@ -865,6 +865,7 @@ pub struct LayoutSession {
     filename: String,
     code_page: u16,
     preview: crate::form_preview::FormPreview,
+    structural: bool,
 }
 
 impl LayoutSession {
@@ -889,6 +890,15 @@ impl LayoutSession {
         let f = read_stream(&mut c, Path::new("/f"))?;
         let o = read_stream(&mut c, Path::new("/o"))?;
         let preview = preview_frame(&frame, &f, &o)?;
+        // Known flat native resource storage only. Unknown sibling resources may
+        // refer to controls, so fail closed rather than change their identities.
+        let structural = c.walk().all(|e| {
+            e.path() == Path::new("/")
+                || (e.is_stream()
+                    && ["/f", "/o", "/\u{1}CompObj"]
+                        .iter()
+                        .any(|p| e.path() == Path::new(p)))
+        }) && crate::form_preview::structure_supported(&f, &o);
         if !identifier(&preview.name) || filename != format!("{}.frx", preview.name) {
             return Err(Error::format("form pair identity differs from filename"));
         }
@@ -898,6 +908,7 @@ impl LayoutSession {
             filename,
             code_page,
             preview,
+            structural,
         })
     }
 
@@ -915,6 +926,11 @@ impl LayoutSession {
         let o = read_stream(&mut c, Path::new("/o"))?;
         drop(c);
         let (f_new, o_new) = crate::form_preview::edit_streams(&f, &o, edits)?;
+        let mut expected = self.preview.clone();
+        for edit in edits {
+            expected.controls[edit.index].position = Some(edit.position);
+            expected.controls[edit.index].size = Some(edit.size);
+        }
         let mut changes = ResourceEdits::new();
         if f != f_new {
             changes.insert(PathBuf::from("/f"), f_new);
@@ -925,6 +941,67 @@ impl LayoutSession {
         if changes.is_empty() {
             return Err(Error::format("no changed geometry"));
         }
+        self.write_pair(&text, &frame, changes, &expected, out)
+    }
+
+    pub fn structure_supported(&self) -> bool {
+        self.structural
+    }
+
+    /// One structural operation per new pair. VBA source is never edited. Form-local
+    /// code references are rejected conservatively; other modules require review.
+    pub fn save_structure(
+        &self,
+        edit: &crate::form_preview::StructureEdit,
+        out: &Path,
+    ) -> Result<()> {
+        use crate::form_preview::StructureEdit;
+        if !self.structural {
+            return Err(Error::format("structural edits unavailable for this form"));
+        }
+        let text = decode(&self.frm, self.code_page)?;
+        let (frame, mut c) = pair(&text, &self.frx, &self.filename)?;
+        let name = match edit {
+            StructureEdit::Add { name, .. } => name,
+            StructureEdit::Remove { index } => {
+                &self
+                    .preview
+                    .controls
+                    .get(*index)
+                    .ok_or_else(|| Error::format("unknown control"))?
+                    .name
+            }
+        };
+        if name.eq_ignore_ascii_case(&frame.name)
+            || frame
+                .code
+                .to_ascii_lowercase()
+                .contains(&name.to_ascii_lowercase())
+        {
+            return Err(Error::format(
+                "control name occurs in form code or equals form name; review references manually",
+            ));
+        }
+        let f = read_stream(&mut c, Path::new("/f"))?;
+        let o = read_stream(&mut c, Path::new("/o"))?;
+        drop(c);
+        let (nf, no, controls) = crate::form_preview::edit_structure(&f, &o, edit)?;
+        let mut expected = self.preview.clone();
+        expected.controls = controls;
+        let mut changes = ResourceEdits::new();
+        changes.insert(PathBuf::from("/f"), nf);
+        changes.insert(PathBuf::from("/o"), no);
+        self.write_pair(&text, &frame, changes, &expected, out)
+    }
+
+    fn write_pair(
+        &self,
+        text: &str,
+        frame: &Frame,
+        changes: ResourceEdits,
+        expected: &crate::form_preview::FormPreview,
+        out: &Path,
+    ) -> Result<()> {
         let raw = rewrite_resource_streams(self.frx[WRAPPER..].to_vec(), &changes)?;
         if raw.len() as u64 > MAX_FILE - WRAPPER as u64 {
             return Err(Error::format("FRX output too large"));
@@ -932,18 +1009,13 @@ impl LayoutSession {
         let mut frx = self.frx[..WRAPPER].to_vec();
         frx[4..8].copy_from_slice(&(raw.len() as u32).to_le_bytes());
         frx.extend(raw);
-        let (_, mut verified) = pair(&text, &frx, &self.filename)?;
+        let (_, mut verified) = pair(text, &frx, &self.filename)?;
         let after = preview_frame(
-            &frame,
+            frame,
             &read_stream(&mut verified, Path::new("/f"))?,
             &read_stream(&mut verified, Path::new("/o"))?,
         )?;
-        let mut expected = self.preview.clone();
-        for edit in edits {
-            expected.controls[edit.index].position = Some(edit.position);
-            expected.controls[edit.index].size = Some(edit.size);
-        }
-        if after != expected {
+        if &after != expected {
             return Err(Error::format("saved layout differs from staged edits"));
         }
         fs::create_dir(out)?;

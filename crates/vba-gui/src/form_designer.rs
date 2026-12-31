@@ -10,7 +10,9 @@ use std::{
     },
 };
 use vba_core::{
-    form_preview::{FormPreview, GeometryEdit, editable, valid_geometry},
+    form_preview::{
+        FormPreview, GeometryEdit, StructureEdit, ToolboxControl, editable, valid_geometry,
+    },
     vbeform::LayoutSession,
 };
 
@@ -218,6 +220,8 @@ pub struct Designer {
     group: BTreeSet<usize>,
     history: History,
     drag: Option<DragGesture>,
+    toolbox_kind: ToolboxControl,
+    confirm_remove: bool,
 }
 impl Default for Designer {
     fn default() -> Self {
@@ -242,6 +246,8 @@ impl Default for Designer {
             group: BTreeSet::new(),
             history: History::default(),
             drag: None,
+            toolbox_kind: ToolboxControl::Label,
+            confirm_remove: false,
         }
     }
 }
@@ -362,6 +368,7 @@ impl Designer {
                 self.saved = false;
                 self.selected = None;
                 self.group.clear();
+                self.confirm_remove = false;
                 self.history = History::default();
                 self.drag = None;
                 self.error.clear();
@@ -380,6 +387,7 @@ impl Designer {
                 self.error.clear();
                 self.selected = None;
                 self.group.clear();
+                self.confirm_remove = false;
                 self.history = History::default();
                 self.drag = None;
                 let path = PathBuf::from(&self.path);
@@ -611,6 +619,46 @@ impl Designer {
                     Err(e) => self.error = e.to_string(),
                 }
             }
+            egui::CollapsingHeader::new(t("Toolbox — add/remove controls", "Toolbox — добавить/удалить элементы"))
+                .id_salt("structure_toolbox")
+                .show(ui, |ui| {
+                    if !s.structure_supported() {
+                        ui.label(t("Unavailable: requires a verified flat form with explicit IDs and tab order.", "Недоступно: нужна проверенная плоская форма с ID и порядком TabIndex."));
+                        return;
+                    }
+                    ui.label(t("One operation writes a new pair. Open the saved pair to see the result. Save/reset pending geometry first.", "Одна операция сохраняет новую пару. Откройте её для просмотра результата. Сначала сохраните/сбросьте геометрию."));
+                    let allow = self.save_rx.is_none() && pending(m,s.preview()).is_empty() && !self.output.trim().is_empty();
+                    let mut action = None;
+                    ui.horizontal_wrapped(|ui| {
+                        egui::ComboBox::from_id_salt("toolbox_kind").selected_text(self.toolbox_kind.name()).show_ui(ui, |ui| {
+                            for kind in ToolboxControl::ALL { ui.selectable_value(&mut self.toolbox_kind,kind,kind.name()); }
+                        });
+                        if ui.add_enabled(allow,egui::Button::new(t("Add to new pair","Добавить в новую пару"))).clicked() {
+                            let name=(1..=2049).map(|i|format!("{}{}",self.toolbox_kind.name(),i))
+                                .find(|name| !m.controls.iter().any(|c|c.name.eq_ignore_ascii_case(name)));
+                            if let Some(name)=name {
+                                action=Some(StructureEdit::Add{kind:self.toolbox_kind,name,position:[200,200],size:[1600,500]});
+                            }
+                        }
+                    });
+                    ui.label(t("Removal keeps VBA source unchanged. Review all project references and handlers before using the output.", "Удаление не меняет VBA-код. Проверьте ссылки и обработчики во всём проекте перед использованием."));
+                    ui.checkbox(&mut self.confirm_remove,t("I have reviewed references","Я проверил ссылки"));
+                    if ui.add_enabled(allow && self.confirm_remove && self.selected.is_some(),egui::Button::new(t("Remove selected into new pair","Удалить выбранный в новой паре"))).clicked() {
+                        if let Some(index)=self.selected { action=Some(StructureEdit::Remove{index}); }
+                    }
+                    if let Some(edit)=action {
+                        self.confirm_remove=false;
+                        let source=Arc::clone(s);
+                        let out=PathBuf::from(&self.output);
+                        let (tx,rx)=mpsc::channel();
+                        self.error.clear(); self.saved=false;
+                        match std::thread::Builder::new().spawn(move|| {
+                            let _=tx.send(source.save_structure(&edit,&out).map_err(|e|e.to_string()));
+                        }) {
+                            Ok(_)=>self.save_rx=Some(rx), Err(e)=>self.error=e.to_string(),
+                        }
+                    }
+                });
             if saving || self.save_rx.is_some() {
                 ui.spinner();
             }

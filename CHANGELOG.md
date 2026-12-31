@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.10-alpha.1 — 2026-12-31
+
+- Experimental Focus Toolbox: add Label, CommandButton, TextBox, ComboBox and CheckBox, or remove one selected root control into a new FRM/FRX pair. Strict flat-storage validation, monotonic control IDs, contiguous TabIndex, generated names and rejection of form-local code references. Original source and unaffected resources preserved; native host validation pending.
+
 ## 0.9.9-alpha.1 — 2026-12-31
 
 - Focus Form Designer: optional grid and drag snapping, anchor-based group alignment and equal dimensions, bounded geometry-only undo/redo history, and fractional pointer movement accumulation. Group edits are validated atomically; the verified new-pair writer is unchanged.

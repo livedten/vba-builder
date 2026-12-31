@@ -212,7 +212,14 @@ fn fields(r: &mut Read<'_>, mask: u64, layout: &[(usize, usize)]) -> Result<[u32
     Ok(values)
 }
 
-fn site(data: &mut Read<'_>, depth: u8) -> Result<(Control, usize, Option<usize>)> {
+struct SiteMeta {
+    id: Option<u32>,
+    flags: u32,
+    tab: Option<i16>,
+    tab_offset: Option<usize>,
+    group: u32,
+}
+fn site(data: &mut Read<'_>, depth: u8) -> Result<(Control, usize, Option<usize>, SiteMeta)> {
     let start = data.pos + 4;
     let mut r = data.record(0)?;
     let mask = u64::from(r.u32()?);
@@ -238,6 +245,15 @@ fn site(data: &mut Read<'_>, depth: u8) -> Result<(Control, usize, Option<usize>
             (14, 4),
         ],
     )?;
+    // Fields before TabIndex are all aligned 4-byte values.
+    let tab_offset = has(mask, 6).then_some(start + 4 + 4 * (mask & 0x3f).count_ones() as usize);
+    let meta = SiteMeta {
+        id: has(mask, 2).then_some(v[2]),
+        flags: if has(mask, 4) { v[4] } else { 0x33 },
+        tab: has(mask, 6).then_some(v[6] as i16),
+        tab_offset,
+        group: v[9],
+    };
     let name = if has(mask, 0) {
         r.string(v[0])?
     } else {
@@ -268,6 +284,7 @@ fn site(data: &mut Read<'_>, depth: u8) -> Result<(Control, usize, Option<usize>
         },
         v[5] as usize,
         pos_offset,
+        meta,
     ))
 }
 
@@ -389,13 +406,26 @@ struct GeometryOffsets {
     size: Option<usize>,
 }
 
-fn layout(f: &[u8], o: &[u8]) -> Result<Vec<(Control, GeometryOffsets)>> {
+struct SiteRecord {
+    site: std::ops::Range<usize>,
+    object: std::ops::Range<usize>,
+    meta: SiteMeta,
+}
+struct ParsedLayout {
+    controls: Vec<(Control, GeometryOffsets)>,
+    records: Vec<SiteRecord>,
+    count_offset: usize,
+    site_end: usize,
+    max_id_offset: Option<usize>,
+}
+fn parse_layout(f: &[u8], o: &[u8]) -> Result<ParsedLayout> {
     let mut root = Read::new(f);
     let mut form = root.record(0x0400)?;
     let mask = u64::from(form.u32()?);
     if mask & !0x0fff_bfce != 0 {
         return Err(Error::format("unsupported form property mask"));
     }
+    let max_id_offset = has(mask, 3).then_some(8 + 4 * (mask & 6).count_ones() as usize);
     for bit in [1, 2, 3] {
         if has(mask, bit) {
             form.u32()?;
@@ -420,6 +450,7 @@ fn layout(f: &[u8], o: &[u8]) -> Result<Vec<(Control, GeometryOffsets)>> {
             let _ = root.record(0)?;
         }
     }
+    let count_offset = root.pos;
     let count = root.u32()? as usize;
     if count > MAX_SITES {
         return Err(Error::format("form site limit"));
@@ -444,8 +475,10 @@ fn layout(f: &[u8], o: &[u8]) -> Result<Vec<(Control, GeometryOffsets)>> {
     sites.align(4)?;
     let mut objects = Read::new(o);
     let mut controls = Vec::with_capacity(count);
+    let mut records = Vec::with_capacity(count);
     for depth in depths {
-        let (mut c, n, position) = site(&mut sites, depth)?;
+        let site_start = sites.pos;
+        let (mut c, n, position, meta) = site(&mut sites, depth)?;
         let object_base = objects.pos;
         let bytes = objects.take(n)?;
         let mut size = None;
@@ -462,6 +495,11 @@ fn layout(f: &[u8], o: &[u8]) -> Result<Vec<(Control, GeometryOffsets)>> {
                 }
             }
         }
+        records.push(SiteRecord {
+            site: site_base + site_start..site_base + sites.pos,
+            object: object_base..objects.pos,
+            meta,
+        });
         controls.push((
             c,
             GeometryOffsets {
@@ -472,7 +510,17 @@ fn layout(f: &[u8], o: &[u8]) -> Result<Vec<(Control, GeometryOffsets)>> {
     }
     sites.done()?;
     objects.done()?;
-    Ok(controls)
+    Ok(ParsedLayout {
+        controls,
+        records,
+        count_offset,
+        site_end: root.pos,
+        max_id_offset,
+    })
+}
+
+fn layout(f: &[u8], o: &[u8]) -> Result<Vec<(Control, GeometryOffsets)>> {
+    Ok(parse_layout(f, o)?.controls)
 }
 
 pub(crate) fn controls(f: &[u8], o: &[u8]) -> Result<Vec<Control>> {
@@ -561,6 +609,329 @@ pub(crate) fn edit_streams(
     Ok((f_out, o_out))
 }
 
+/// Built-in, streamed root controls. No custom COM classes or containers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolboxControl {
+    Label,
+    CommandButton,
+    TextBox,
+    ComboBox,
+    CheckBox,
+}
+impl ToolboxControl {
+    pub const ALL: [Self; 5] = [
+        Self::Label,
+        Self::CommandButton,
+        Self::TextBox,
+        Self::ComboBox,
+        Self::CheckBox,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Label => "Label",
+            Self::CommandButton => "CommandButton",
+            Self::TextBox => "TextBox",
+            Self::ComboBox => "ComboBox",
+            Self::CheckBox => "CheckBox",
+        }
+    }
+    fn class(self) -> u16 {
+        match self {
+            Self::Label => 21,
+            Self::CommandButton => 17,
+            Self::TextBox => 23,
+            Self::ComboBox => 25,
+            Self::CheckBox => 26,
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub enum StructureEdit {
+    Add {
+        kind: ToolboxControl,
+        name: String,
+        position: [i32; 2],
+        size: [i32; 2],
+    },
+    Remove {
+        index: usize,
+    },
+}
+
+fn pad4(out: &mut Vec<u8>) {
+    out.resize(out.len().next_multiple_of(4), 0);
+}
+fn record_bytes(version: u16, body: &[u8]) -> Result<Vec<u8>> {
+    let len = u16::try_from(body.len()).map_err(|_| Error::format("control record too large"))?;
+    let mut out = version.to_le_bytes().to_vec();
+    out.extend(len.to_le_bytes());
+    out.extend(body);
+    Ok(out)
+}
+fn add_point(out: &mut Vec<u8>, p: [i32; 2]) {
+    for v in p {
+        out.extend(v.to_le_bytes());
+    }
+}
+fn object_record(kind: ToolboxControl, name: &str, size: [i32; 2]) -> Result<Vec<u8>> {
+    // MS-OFORMS 2.2.1/2.2.4/2.2.5/2.3.1: explicit Size, default TextProps.
+    let mut b = Vec::new();
+    if matches!(kind, ToolboxControl::Label | ToolboxControl::CommandButton) {
+        b.extend(((1u32 << 3) | (1 << 5)).to_le_bytes());
+        b.extend((0x80000000u32 | name.len() as u32).to_le_bytes());
+        b.extend(name.as_bytes());
+        pad4(&mut b);
+        add_point(&mut b, size);
+    } else {
+        let caption = kind == ToolboxControl::CheckBox;
+        let mask = (1u64 << 31) | (1 << 8) | (1 << 6) | 1 | if caption { 1 << 23 } else { 0 };
+        b.extend(mask.to_le_bytes());
+        // VariousPropertyBits: documented defaults, with Editable set for text/combo,
+        // and IntegralHeight cleared for ComboBox where it does not apply.
+        let bits = match kind {
+            ToolboxControl::TextBox => 0x2c80481bu32,
+            ToolboxControl::ComboBox => 0x2c80401b,
+            ToolboxControl::CheckBox => 0x2c80081b,
+            _ => unreachable!(),
+        };
+        b.extend(bits.to_le_bytes());
+        b.push(match kind {
+            ToolboxControl::TextBox => 1,
+            ToolboxControl::ComboBox => 3,
+            _ => 4,
+        });
+        pad4(&mut b);
+        if caption {
+            b.extend((0x80000000u32 | name.len() as u32).to_le_bytes());
+        }
+        add_point(&mut b, size);
+        if caption {
+            b.extend(name.as_bytes());
+            pad4(&mut b);
+        }
+    }
+    let mut out = record_bytes(0x0200, &b)?;
+    out.extend(record_bytes(0x0200, &0u32.to_le_bytes())?);
+    Ok(out)
+}
+
+fn site_bytes(
+    kind: ToolboxControl,
+    name: &str,
+    id: u32,
+    tab: i16,
+    size: usize,
+    position: [i32; 2],
+) -> Result<Vec<u8>> {
+    let mut b = Vec::new();
+    b.extend(0x1f5u32.to_le_bytes()); // name, ID, flags, object size, tab, class, position
+    b.extend((0x80000000u32 | name.len() as u32).to_le_bytes());
+    b.extend(id.to_le_bytes());
+    b.extend(
+        (if kind == ToolboxControl::Label {
+            0x12u32
+        } else {
+            0x13
+        })
+        .to_le_bytes(),
+    );
+    b.extend(
+        u32::try_from(size)
+            .map_err(|_| Error::format("object size overflow"))?
+            .to_le_bytes(),
+    );
+    b.extend(tab.to_le_bytes());
+    b.extend(kind.class().to_le_bytes());
+    b.extend(name.as_bytes());
+    pad4(&mut b);
+    add_point(&mut b, position);
+    record_bytes(0, &b)
+}
+fn depth_array(count: usize) -> Vec<u8> {
+    let mut b = Vec::new();
+    let mut left = count;
+    while left > 0 {
+        let n = left.min(127);
+        if n == 1 {
+            b.extend([0, 1]);
+        } else {
+            b.extend([0, 0x80 | n as u8, 1]);
+        }
+        left -= n;
+    }
+    pad4(&mut b);
+    b
+}
+
+fn validated_structure(f: &[u8], o: &[u8]) -> Result<ParsedLayout> {
+    let parsed = parse_layout(f, o)?;
+    if parsed.site_end != f.len() {
+        return Err(Error::format(
+            "structural edits do not support trailing form extension data",
+        ));
+    }
+    let offset = parsed
+        .max_id_offset
+        .ok_or_else(|| Error::format("structural edits require explicit NextAvailableID"))?;
+    let max_id = u32::from_le_bytes(f[offset..offset + 4].try_into().unwrap());
+    let mut ids = std::collections::BTreeSet::new();
+    let mut names = std::collections::BTreeSet::new();
+    let mut tabs = std::collections::BTreeSet::new();
+    for ((c, _), r) in parsed.controls.iter().zip(&parsed.records) {
+        if !editable(c)
+            || !matches!(c.class_index, 17 | 21 | 23..=28)
+            || r.meta.flags & 0x10 == 0
+            || r.meta.group != 0
+            || !c.name.is_ascii()
+            || !crate::vbeform::identifier(&c.name)
+            || !names.insert(c.name.to_ascii_lowercase())
+        {
+            return Err(Error::format(
+                "structural edits require known, ungrouped, streamed root controls",
+            ));
+        }
+        let id = r
+            .meta
+            .id
+            .ok_or_else(|| Error::format("missing control ID"))?;
+        let tab = r
+            .meta
+            .tab
+            .ok_or_else(|| Error::format("missing TabIndex"))?;
+        if id == 0
+            || id > max_id
+            || id > i32::MAX as u32
+            || !ids.insert(id)
+            || tab < 0
+            || !tabs.insert(tab)
+        {
+            return Err(Error::format("invalid or duplicate control ID/TabIndex"));
+        }
+    }
+    if tabs.iter().copied().ne(0..parsed.records.len() as i16) {
+        return Err(Error::format(
+            "structural edits require contiguous TabIndex",
+        ));
+    }
+    Ok(parsed)
+}
+
+pub(crate) fn structure_supported(f: &[u8], o: &[u8]) -> bool {
+    validated_structure(f, o).is_ok()
+}
+
+/// Rebuild only the site array and object stream, preserving each unaffected site/object
+/// record exactly except required TabIndex renumbering. Reparse and compare independently.
+pub(crate) fn edit_structure(
+    f: &[u8],
+    o: &[u8],
+    edit: &StructureEdit,
+) -> Result<(Vec<u8>, Vec<u8>, Vec<Control>)> {
+    let parsed = validated_structure(f, o)?;
+    let mut expected = parsed
+        .controls
+        .iter()
+        .map(|(c, _)| c.clone())
+        .collect::<Vec<_>>();
+    let mut count = expected.len();
+    let mut prefix = f[..parsed.count_offset].to_vec();
+    let max_offset = parsed.max_id_offset.unwrap();
+    let max_id = u32::from_le_bytes(prefix[max_offset..max_offset + 4].try_into().unwrap());
+    let mut appended = None;
+    let mut removed = None;
+    match edit {
+        StructureEdit::Add {
+            kind,
+            name,
+            position,
+            size,
+        } => {
+            if count >= MAX_SITES
+                || !name.is_ascii()
+                || !crate::vbeform::identifier(name)
+                || !name.strip_prefix(kind.name()).is_some_and(|suffix| {
+                    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+                })
+                || expected.iter().any(|c| c.name.eq_ignore_ascii_case(name))
+                || !valid_geometry(*position, *size)
+            {
+                return Err(Error::format(
+                    "invalid, duplicate or out-of-range new control",
+                ));
+            }
+            let id = max_id
+                .checked_add(1)
+                .filter(|n| *n <= i32::MAX as u32)
+                .ok_or_else(|| Error::format("control ID exhausted"))?;
+            prefix[max_offset..max_offset + 4].copy_from_slice(&id.to_le_bytes());
+            let object = object_record(*kind, name, *size)?;
+            let site = site_bytes(*kind, name, id, count as i16, object.len(), *position)?;
+            appended = Some((site, object));
+            expected.push(Control {
+                name: name.clone(),
+                class_index: kind.class(),
+                depth: 0,
+                position: Some(*position),
+                size: Some(*size),
+                caption: matches!(
+                    kind,
+                    ToolboxControl::Label
+                        | ToolboxControl::CommandButton
+                        | ToolboxControl::CheckBox
+                )
+                .then(|| name.clone()),
+                value: None,
+                detail_warning: None,
+            });
+            count += 1;
+        }
+        StructureEdit::Remove { index } => {
+            let r = parsed
+                .records
+                .get(*index)
+                .ok_or_else(|| Error::format("unknown control index"))?;
+            removed = Some((*index, r.meta.tab.unwrap()));
+            expected.remove(*index);
+            count -= 1;
+        }
+    }
+    let mut sites = depth_array(count);
+    let mut objects = Vec::new();
+    for (i, r) in parsed.records.iter().enumerate() {
+        if removed.is_some_and(|(index, _)| index == i) {
+            continue;
+        }
+        let mut bytes = f[r.site.clone()].to_vec();
+        if let Some((_, tab)) = removed {
+            let old = r.meta.tab.unwrap();
+            if old > tab {
+                // Stored TabIndex offset is relative to the Sites array.
+                let at = parsed.count_offset + 8 + r.meta.tab_offset.unwrap() - r.site.start;
+                bytes[at..at + 2].copy_from_slice(&(old - 1).to_le_bytes());
+            }
+        }
+        sites.extend(bytes);
+        objects.extend_from_slice(&o[r.object.clone()]);
+    }
+    if let Some((site, object)) = appended {
+        sites.extend(site);
+        objects.extend(object);
+    }
+    prefix.extend((count as u32).to_le_bytes());
+    prefix.extend(
+        u32::try_from(sites.len())
+            .map_err(|_| Error::format("site length overflow"))?
+            .to_le_bytes(),
+    );
+    prefix.extend(sites);
+    prefix.extend_from_slice(&f[parsed.site_end..]);
+    let after = validated_structure(&prefix, &objects)?;
+    if after.controls.iter().map(|(c, _)| c).ne(expected.iter()) {
+        return Err(Error::format("structural edit verification failed"));
+    }
+    Ok((prefix, objects, expected))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -638,6 +1009,113 @@ mod tests {
         let mut o = button;
         o.extend(morph);
         (f, o)
+    }
+    // Independently constructed flat original with explicit IDs and tab order.
+    fn structural_fixture() -> (Vec<u8>, Vec<u8>) {
+        let o = button();
+        let mut b = Vec::new();
+        u32(&mut b, 0x1f5);
+        u32(&mut b, 0x80000003);
+        u32(&mut b, 7);
+        u32(&mut b, 0x13);
+        u32(&mut b, o.len() as u32);
+        u16(&mut b, 0);
+        u16(&mut b, 17);
+        b.extend(b"Run\0");
+        u32(&mut b, 100);
+        u32(&mut b, 200);
+        let mut sites = vec![0, 1, 0, 0];
+        sites.extend(record(0, &b));
+        let mut form = Vec::new();
+        u32(&mut form, 0x08000048);
+        u32(&mut form, 9); // highest used ID, not necessarily a current control
+        u32(&mut form, 0x8004);
+        u32(&mut form, 32000);
+        let mut f = record(0x0400, &form);
+        u32(&mut f, 1);
+        u32(&mut f, sites.len() as u32);
+        f.extend(sites);
+        (f, o)
+    }
+    #[test]
+    fn toolbox_roundtrip_all_types_and_keep_records() {
+        let (mut f, mut o) = structural_fixture();
+        let initial = controls(&f, &o).unwrap();
+        let before = parse_layout(&f, &o).unwrap();
+        let original_site = f[before.records[0].site.clone()].to_vec();
+        let original_object = o.clone();
+        for kind in ToolboxControl::ALL {
+            let name = format!("{}1", kind.name());
+            let (nf, no, expected) = edit_structure(
+                &f,
+                &o,
+                &StructureEdit::Add {
+                    kind,
+                    name,
+                    position: [300, 400],
+                    size: [1200, 500],
+                },
+            )
+            .unwrap();
+            assert_eq!(controls(&nf, &no).unwrap(), expected);
+            assert_eq!(expected[0], initial[0]);
+            let p = parse_layout(&nf, &no).unwrap();
+            assert_eq!(&nf[p.records[0].site.clone()], &original_site);
+            assert_eq!(&no[p.records[0].object.clone()], &original_object);
+            let last = p.records.last().unwrap();
+            assert_eq!(
+                &no[last.object.end - 8..last.object.end],
+                &[0, 2, 4, 0, 0, 0, 0, 0]
+            ); // mandatory default TextProps
+            f = nf;
+            o = no;
+        }
+        let p = parse_layout(&f, &o).unwrap();
+        assert_eq!(p.records.len(), 6);
+        assert_eq!(p.records.last().unwrap().meta.id, Some(14));
+        assert_eq!(p.records.last().unwrap().meta.tab, Some(5));
+        let before = controls(&f, &o).unwrap();
+        let (nf, no, expected) =
+            edit_structure(&f, &o, &StructureEdit::Remove { index: 1 }).unwrap();
+        assert_eq!(
+            expected,
+            before
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| *i != 1)
+                .map(|(_, c)| c)
+                .collect::<Vec<_>>()
+        );
+        let p = parse_layout(&nf, &no).unwrap();
+        assert_eq!(p.records[1].meta.id, Some(11));
+        assert_eq!(p.records[1].meta.tab, Some(1));
+        assert_eq!(p.records.last().unwrap().meta.tab, Some(4));
+        assert_eq!(u32::from_le_bytes(nf[8..12].try_into().unwrap()), 14);
+        assert_eq!(&no[p.records[0].object.clone()], &original_object);
+    }
+    #[test]
+    fn toolbox_rejects_bad_names_and_unverified_records() {
+        let (f, o) = structural_fixture();
+        let add = |name: &str| StructureEdit::Add {
+            kind: ToolboxControl::Label,
+            name: name.into(),
+            position: [1, 2],
+            size: [100, 100],
+        };
+        for name in ["Label", "Label1x", "Sub", "label1", "Label_1"] {
+            assert!(edit_structure(&f, &o, &add(name)).is_err());
+        }
+        let (nf, no, _) = edit_structure(&f, &o, &add("Label1")).unwrap();
+        assert!(edit_structure(&nf, &no, &add("Label1")).is_err());
+        assert!(edit_structure(&f, &o, &StructureEdit::Remove { index: 99 }).is_err());
+        let (legacy, objects) = fixture();
+        assert!(!structure_supported(&legacy, &objects));
+        let mut trailing = f.clone();
+        trailing.push(0);
+        assert!(!structure_supported(&trailing, &o));
+        let (nf, no, _) = edit_structure(&f, &o, &StructureEdit::Remove { index: 0 }).unwrap();
+        assert!(controls(&nf, &no).unwrap().is_empty());
+        assert!(edit_structure(&nf, &no, &add("Label1")).is_ok());
     }
     #[test]
     fn exact_saved_geometry_and_unicode() {
