@@ -1118,6 +1118,328 @@ pub(crate) fn edit_text(
     Ok((new_f, new_o, expected))
 }
 
+/// Persisted style values. Absent colors use the host's default palette; raw
+/// non-RGB OLE_COLOR values are kept intact until explicitly replaced or reset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StyleProperties {
+    pub fore_color: Option<u32>,
+    pub back_color: Option<u32>,
+    pub list_width: Option<u32>,
+    pub tab_index: i16,
+    pub font: Option<FontProperties>,
+}
+
+/// A verified TextProps record. Effects are the low four documented bits;
+/// other effects, charset, pitch, alignment and weight are preserved internally.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontProperties {
+    pub name: String,
+    pub height_twips: u32,
+    pub effects: u8,
+}
+
+const FONT_LAYOUT: &[(usize, usize)] = &[(0, 4), (1, 4), (2, 4), (4, 1), (5, 1), (6, 1), (7, 2)];
+
+fn object_fields<'a>(
+    c: &Control,
+    object: &'a [u8],
+) -> Result<(Read<'a>, Read<'a>, u64, [u32; 64])> {
+    let mut checked = c.clone();
+    details(&mut checked, object)?;
+    let mut source = Read::new(object);
+    let mut body = source.record(0x0200)?;
+    let mut mask = u64::from(body.u32()?);
+    if !matches!(c.class_index, 17 | 21) {
+        mask |= u64::from(body.u32()?) << 32;
+    }
+    let v = fields(&mut body, mask, object_layout(c.class_index))?;
+    if !matches!(c.class_index, 17 | 21) {
+        let style = if has(mask, 6) { v[6] } else { 1 };
+        let matching = match c.class_index {
+            23 => style == 1,
+            24 => style == 2,
+            25 => matches!(style, 3 | 7),
+            26 => style == 4,
+            27 => style == 5,
+            28 => style == 6,
+            _ => false,
+        };
+        if !matching {
+            return Err(Error::format("control class and DisplayStyle differ"));
+        }
+    }
+    Ok((source, body, mask, v))
+}
+
+fn font_record<'a>(
+    source: &mut Read<'a>,
+    class: u16,
+    mask: u64,
+    v: &[u32; 64],
+) -> Result<(u64, [u32; 64], FontProperties)> {
+    // Limit to exactly one TextProps after the main record, without extra
+    // picture/MouseIcon or MorphData column records (MS-OFORMS 2.2.5.6).
+    let extra = match class {
+        17 => has(mask, 7) || has(mask, 10),
+        21 => has(mask, 10) || has(mask, 12),
+        _ => has(mask, 27) || has(mask, 28) || v[15] != 0,
+    };
+    if extra {
+        return Err(Error::format(
+            "TextProps with additional stream records are read-only",
+        ));
+    }
+    let mut r = source.record(0x0200)?;
+    source.done()?;
+    let mask = u64::from(r.u32()?);
+    if mask & !0xf7 != 0 {
+        return Err(Error::format("unknown TextProps flags"));
+    }
+    let v = fields(&mut r, mask, FONT_LAYOUT)?;
+    let name = if has(mask, 0) {
+        r.string(v[0])?
+    } else {
+        "MS Sans Serif".into()
+    };
+    r.done()?;
+    let height = if has(mask, 2) { v[2] } else { 160 };
+    if name.is_empty() || name.chars().any(char::is_control) || height == 0 || height > 4_294_967 {
+        return Err(Error::format("invalid persisted font"));
+    }
+    Ok((
+        mask,
+        v,
+        FontProperties {
+            name,
+            height_twips: height,
+            effects: (v[1] & 15) as u8,
+        },
+    ))
+}
+
+fn style_for(c: &Control, record: &SiteRecord, object: &[u8]) -> Result<StyleProperties> {
+    let (mut source, _, mask, v) = object_fields(c, object)?;
+    let fore = if matches!(c.class_index, 17 | 21) {
+        0
+    } else {
+        2
+    };
+    let font = font_record(&mut source, c.class_index, mask, &v)
+        .ok()
+        .map(|(_, _, f)| f);
+    Ok(StyleProperties {
+        fore_color: has(mask, fore).then_some(v[fore]),
+        back_color: has(mask, 1).then_some(v[1]),
+        list_width: (c.class_index == 25).then_some(v[10]),
+        tab_index: record
+            .meta
+            .tab
+            .ok_or_else(|| Error::format("missing tab index"))?,
+        font,
+    })
+}
+
+pub(crate) fn style_properties(f: &[u8], o: &[u8]) -> Result<Vec<Option<StyleProperties>>> {
+    let p = validated_structure(f, o)?;
+    Ok(p.controls
+        .iter()
+        .zip(&p.records)
+        .map(|((c, _), r)| style_for(c, r, &o[r.object.clone()]).ok())
+        .collect())
+}
+
+fn set_field(mask: &mut u64, v: &mut [u32; 64], bit: usize, value: Option<u32>) {
+    if let Some(value) = value {
+        *mask |= 1 << bit;
+        v[bit] = value;
+    } else {
+        *mask &= !(1 << bit);
+    }
+}
+fn pack_fields(mask: u64, v: &[u32; 64], layout: &[(usize, usize)], wide: bool) -> Vec<u8> {
+    let mut b = if wide {
+        mask.to_le_bytes().to_vec()
+    } else {
+        (mask as u32).to_le_bytes().to_vec()
+    };
+    for &(bit, n) in layout {
+        if has(mask, bit) {
+            b.resize(b.len().next_multiple_of(n), 0);
+            b.extend(&v[bit].to_le_bytes()[..n]);
+        }
+    }
+    pad4(&mut b);
+    b
+}
+fn rewrite_font(
+    source: &mut Read<'_>,
+    class: u16,
+    mask: u64,
+    v: &[u32; 64],
+    next: &FontProperties,
+) -> Result<Vec<u8>> {
+    let (mut fm, mut fv, old) = font_record(source, class, mask, v)?;
+    if next.name.is_empty()
+        || next.name.encode_utf16().count() > 128
+        || next.name.chars().any(char::is_control)
+        || !(20..=1440).contains(&next.height_twips)
+        || next.effects > 15
+    {
+        return Err(Error::format(
+            "font name, size or effects outside editable range",
+        ));
+    }
+    let mut name = Vec::new();
+    if next.name == "MS Sans Serif" {
+        set_field(&mut fm, &mut fv, 0, None);
+    } else {
+        let flag = if next.name.chars().all(|c| u32::from(c) <= 255) {
+            name.extend(next.name.chars().map(|c| c as u8));
+            0x80000000 | name.len() as u32
+        } else {
+            name.extend(next.name.encode_utf16().flat_map(u16::to_le_bytes));
+            name.len() as u32
+        };
+        set_field(&mut fm, &mut fv, 0, Some(flag));
+        pad4(&mut name);
+    }
+    set_field(
+        &mut fm,
+        &mut fv,
+        2,
+        (next.height_twips != 160).then_some(next.height_twips),
+    );
+    let effects = (fv[1] & !15) | u32::from(next.effects);
+    set_field(&mut fm, &mut fv, 1, (effects != 0).then_some(effects));
+    if (old.effects ^ next.effects) & 1 != 0 {
+        // Keep the legacy weight consistent with the new Bold bit.
+        set_field(&mut fm, &mut fv, 7, (next.effects & 1 != 0).then_some(700));
+    }
+    let mut b = pack_fields(fm, &fv, FONT_LAYOUT, false);
+    b.extend(name);
+    record_bytes(0x0200, &b)
+}
+
+/// Atomic edit of one control's appearance and tab order. Reparse and compare
+/// every control and style; all non-target object records remain verbatim.
+pub(crate) fn edit_style(
+    f: &[u8],
+    o: &[u8],
+    index: usize,
+    next: &StyleProperties,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    let p = validated_structure(f, o)?;
+    let mut expected = style_properties(f, o)?;
+    let old = expected
+        .get(index)
+        .and_then(Option::as_ref)
+        .ok_or_else(|| Error::format("unavailable style"))?
+        .clone();
+    if &old == next {
+        return Err(Error::format("no changed style"));
+    }
+    if next.tab_index < 0
+        || usize::from(next.tab_index as u16) >= p.records.len()
+        || (next.fore_color != old.fore_color && next.fore_color.is_some_and(|v| v > 0xffffff))
+        || (next.back_color != old.back_color && next.back_color.is_some_and(|v| v > 0xffffff))
+        || (next.list_width != old.list_width
+            && (old.list_width.is_none() || next.list_width.is_none_or(|v| v > 1_000_000)))
+        || (next.font.is_some() != old.font.is_some())
+    {
+        return Err(Error::format("invalid appearance edit"));
+    }
+    let r = &p.records[index];
+    let (c, _) = &p.controls[index];
+    let object = &o[r.object.clone()];
+    let (mut source, body, mut mask, mut v) = object_fields(c, object)?;
+    let mut nf = f.to_vec();
+    let mut no = o.to_vec();
+    let fore = if matches!(c.class_index, 17 | 21) {
+        0
+    } else {
+        2
+    };
+    let mut new_object = Vec::new();
+    if next.fore_color != old.fore_color
+        || next.back_color != old.back_color
+        || next.list_width != old.list_width
+    {
+        if next.fore_color != old.fore_color {
+            set_field(&mut mask, &mut v, fore, next.fore_color);
+        }
+        if next.back_color != old.back_color {
+            set_field(&mut mask, &mut v, 1, next.back_color);
+        }
+        if next.list_width != old.list_width {
+            set_field(&mut mask, &mut v, 10, next.list_width.filter(|&x| x != 0));
+        }
+        let mut b = pack_fields(
+            mask,
+            &v,
+            object_layout(c.class_index),
+            !matches!(c.class_index, 17 | 21),
+        );
+        b.extend_from_slice(&body.bytes[body.pos..]);
+        new_object = record_bytes(0x0200, &b)?;
+    } else {
+        new_object.extend_from_slice(&object[..source.pos]);
+    }
+    let tail = source.pos;
+    if next.font != old.font {
+        new_object.extend(rewrite_font(
+            &mut source,
+            c.class_index,
+            mask,
+            &v,
+            next.font.as_ref().unwrap(),
+        )?);
+    } else {
+        new_object.extend_from_slice(&object[tail..]);
+    }
+
+    if new_object != object {
+        no.splice(r.object.clone(), new_object.iter().copied());
+        let site_mask =
+            u32::from_le_bytes(f[r.site.start + 4..r.site.start + 8].try_into().unwrap());
+        if site_mask & (1 << 5) == 0 {
+            return Err(Error::format("missing ObjectStreamSize"));
+        }
+        let offset = r.site.start + 8 + 4 * (site_mask & 0x1f).count_ones() as usize;
+        nf[offset..offset + 4].copy_from_slice(&(new_object.len() as u32).to_le_bytes());
+    }
+    for (i, rec) in p.records.iter().enumerate() {
+        let tab = rec.meta.tab.unwrap();
+        let new_tab = if i == index {
+            next.tab_index
+        } else if old.tab_index < next.tab_index && tab > old.tab_index && tab <= next.tab_index {
+            tab - 1
+        } else if old.tab_index > next.tab_index && tab >= next.tab_index && tab < old.tab_index {
+            tab + 1
+        } else {
+            tab
+        };
+        if new_tab != tab {
+            let at = p.count_offset + 8 + rec.meta.tab_offset.unwrap();
+            nf[at..at + 2].copy_from_slice(&new_tab.to_le_bytes());
+            if let Some(s) = &mut expected[i] {
+                s.tab_index = new_tab;
+            }
+        }
+    }
+    expected[index] = Some(next.clone());
+    let after = validated_structure(&nf, &no)?;
+    if after
+        .controls
+        .iter()
+        .map(|(c, _)| c)
+        .ne(p.controls.iter().map(|(c, _)| c))
+        || style_properties(&nf, &no)? != expected
+    {
+        return Err(Error::format("appearance verification failed"));
+    }
+    Ok((nf, no))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1223,6 +1545,116 @@ mod tests {
         f.extend(sites);
         (f, o)
     }
+    #[test]
+    fn appearance_roundtrip_and_tab_reorder_preserve_other_objects() {
+        let (mut f, mut o) = structural_fixture();
+        for (kind, name) in [
+            (ToolboxControl::ComboBox, "ComboBox1"),
+            (ToolboxControl::Label, "Label1"),
+        ] {
+            (f, o, _) = edit_structure(
+                &f,
+                &o,
+                &StructureEdit::Add {
+                    kind,
+                    name: name.into(),
+                    position: [100, 200],
+                    size: [1200, 600],
+                },
+            )
+            .unwrap();
+        }
+        let original = style_properties(&f, &o).unwrap();
+        assert_eq!(original[0].as_ref().unwrap().font, None);
+        let mut next = original[1].clone().unwrap();
+        assert_eq!(next.list_width, Some(0));
+        next.fore_color = Some(0x00332211);
+        next.back_color = Some(0x00665544);
+        next.list_width = Some(6350); // 180 points
+        next.tab_index = 0;
+        next.font = Some(FontProperties {
+            name: "Тест".into(),
+            height_twips: 180,
+            effects: 3,
+        });
+        let (nf, no) = edit_style(&f, &o, 1, &next).unwrap();
+        let old = parse_layout(&f, &o).unwrap();
+        let new = parse_layout(&nf, &no).unwrap();
+        for index in [0, 2] {
+            assert_eq!(
+                o[old.records[index].object.clone()],
+                no[new.records[index].object.clone()]
+            );
+        }
+        assert_eq!(
+            f[old.records[2].site.clone()],
+            nf[new.records[2].site.clone()]
+        );
+        let styles = style_properties(&nf, &no).unwrap();
+        assert_eq!(styles[1], Some(next.clone()));
+        assert_eq!(styles[0].as_ref().unwrap().tab_index, 1);
+        assert_eq!(styles[2].as_ref().unwrap().tab_index, 2);
+        // Verify the binary field values, not just the rendered model.
+        let (c, _) = &new.controls[1];
+        let (mut source, _, mask, v) =
+            object_fields(c, &no[new.records[1].object.clone()]).unwrap();
+        assert!(has(mask, 1) && has(mask, 2) && has(mask, 10));
+        assert_eq!((v[1], v[2], v[10]), (0x665544, 0x332211, 6350));
+        let (_, fv, font) = font_record(&mut source, c.class_index, mask, &v).unwrap();
+        assert_eq!(fv[7], 700);
+        assert_eq!(font, next.font.clone().unwrap());
+        // Move it to the end and reset style properties.
+        next = original[1].clone().unwrap();
+        next.tab_index = 2;
+        let (back_f, back_o) = edit_style(&nf, &no, 1, &next).unwrap();
+        assert_eq!(back_o, o);
+        assert_eq!(
+            style_properties(&back_f, &back_o)
+                .unwrap()
+                .iter()
+                .map(|s| s.as_ref().unwrap().tab_index)
+                .collect::<Vec<_>>(),
+            vec![0, 2, 1]
+        );
+        let mut invalid = next.clone();
+        invalid.fore_color = Some(0x80000005);
+        assert!(edit_style(&back_f, &back_o, 1, &invalid).is_err());
+        invalid = next.clone();
+        invalid.tab_index = 3;
+        assert!(edit_style(&back_f, &back_o, 1, &invalid).is_err());
+        invalid = next.clone();
+        invalid.font.as_mut().unwrap().height_twips = 0;
+        assert!(edit_style(&back_f, &back_o, 1, &invalid).is_err());
+        assert!(edit_style(&back_f, &back_o, 1, &next).is_err());
+    }
+
+    #[test]
+    fn style_preserves_opaque_tail_and_rejects_unavailable_font_and_list_width() {
+        let (f, mut o) = structural_fixture();
+        let mut f = f;
+        let p = parse_layout(&f, &o).unwrap();
+        let offset = p.records[0].site.start + 20;
+        o.extend([0x99, 0x87, 0x12, 0x34]);
+        f[offset..offset + 4].copy_from_slice(&(o.len() as u32).to_le_bytes());
+        let next = style_properties(&f, &o).unwrap()[0].clone().unwrap();
+        assert_eq!(next.font, None);
+        let mut invalid = next.clone();
+        invalid.font = Some(FontProperties {
+            name: "Segoe UI".into(),
+            height_twips: 180,
+            effects: 0,
+        });
+        assert!(edit_style(&f, &o, 0, &invalid).is_err());
+        invalid = next.clone();
+        invalid.list_width = Some(1234);
+        assert!(edit_style(&f, &o, 0, &invalid).is_err());
+        let mut change = next;
+        change.fore_color = Some(0x123456);
+        let (nf, no) = edit_style(&f, &o, 0, &change).unwrap();
+        assert!(no.ends_with(&[0x99, 0x87, 0x12, 0x34]));
+        assert_eq!(style_properties(&nf, &no).unwrap()[0], Some(change));
+    }
+
     #[test]
     fn text_properties_roundtrip_unicode_and_missing_defaults() {
         let (f, mut o) = structural_fixture();

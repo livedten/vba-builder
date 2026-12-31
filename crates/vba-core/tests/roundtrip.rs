@@ -2315,6 +2315,29 @@ fn toolbox_writes_new_native_pair_and_preserves_input() {
         read.preview().controls[0].size,
         next.preview().controls[0].size
     );
+    let mut style = read.style(0).unwrap().clone();
+    style.fore_color = Some(0x00775533);
+    style.back_color = Some(0x00ffffff);
+    let font = style.font.as_mut().unwrap();
+    font.name = "Segoe UI".into();
+    font.height_twips = 180;
+    font.effects = 2;
+    let appearance_out = temp.0.join("appearance");
+    read.save_style(0, &style, &appearance_out).unwrap();
+    assert_eq!(
+        fs::read(appearance_out.join("Dialog.frm")).unwrap(),
+        before.0
+    );
+    let new_frx = appearance_out.join("Dialog.frx");
+    let bytes = fs::read(&new_frx).unwrap();
+    let styled =
+        vbeform::LayoutSession::from_pair(&appearance_out.join("Dialog.frm"), &new_frx, 1251)
+            .unwrap();
+    assert_eq!(styled.style(0), Some(&style));
+    assert_eq!(styled.preview(), read.preview());
+    assert!(read.save_style(0, &style, &appearance_out).is_err());
+    assert_eq!(fs::read(&new_frx).unwrap(), bytes);
+    assert_eq!(fs::read(&caption_frx).unwrap(), modified);
     let no_output = temp.0.join("bad-property");
     assert!(
         next.save_text(0, TextProperty::Value, "x", &no_output)

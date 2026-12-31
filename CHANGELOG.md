@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.12-alpha.1 — 2026-12-31
+
+- Experimental Focus appearance inspector: RGB ForeColor/BackColor with default reset, ComboBox ListWidth, contiguous TabIndex reorder, verified TextProps font family/size and four effects, with approximate text/color/size draft preview. New pair only; source VBA and unrelated object records are preserved. Native host acceptance remains pending.
+
 ## 0.9.11-alpha.1 — 2026-12-31
 
 - Experimental Focus Properties Inspector: change Caption of supported root controls and initial Value of an unrestricted TextBox in verified flat forms, with Unicode and empty-default handling. Update documented record lengths and object sizes, preserve VBA code and unrelated resources, and verify a new FRM/FRX pair. One property at a time; native host validation pending.

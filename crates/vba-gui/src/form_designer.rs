@@ -11,8 +11,8 @@ use std::{
 };
 use vba_core::{
     form_preview::{
-        FormPreview, GeometryEdit, StructureEdit, TextProperty, ToolboxControl, editable,
-        valid_geometry,
+        FormPreview, GeometryEdit, StructureEdit, StyleProperties, TextProperty, ToolboxControl,
+        editable, valid_geometry,
     },
     vbeform::LayoutSession,
 };
@@ -200,6 +200,45 @@ impl DragGesture {
     }
 }
 
+fn rgb_color(raw: u32) -> Option<Color32> {
+    (raw <= 0xffffff).then(|| Color32::from_rgb(raw as u8, (raw >> 8) as u8, (raw >> 16) as u8))
+}
+fn color_property(
+    ui: &mut egui::Ui,
+    name: &str,
+    value: &mut Option<u32>,
+    default_rgb: u32,
+    lang: Language,
+) {
+    let t = |en, ru| lang.text(en, ru);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(name);
+        if let Some(raw) = *value {
+            if let Some(color) = rgb_color(raw) {
+                let mut rgb = [color.r(), color.g(), color.b()];
+                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    *value = Some(
+                        u32::from(rgb[0]) | (u32::from(rgb[1]) << 8) | (u32::from(rgb[2]) << 16),
+                    );
+                }
+            } else {
+                ui.label(format!("OLE 0x{raw:08X}"));
+                if ui.button(t("RGB", "RGB")).clicked() {
+                    *value = Some(default_rgb);
+                }
+            }
+            if ui.button(t("Default", "По умолчанию")).clicked() {
+                *value = None;
+            }
+        } else {
+            ui.label(t("Host default", "По умолчанию хоста"));
+            if ui.button("RGB").clicked() {
+                *value = Some(default_rgb);
+            }
+        }
+    });
+}
+
 pub struct Designer {
     path: String,
     form: String,
@@ -224,6 +263,7 @@ pub struct Designer {
     toolbox_kind: ToolboxControl,
     confirm_remove: bool,
     text_draft: Option<(usize, String)>,
+    style_draft: Option<(usize, StyleProperties)>,
 }
 impl Default for Designer {
     fn default() -> Self {
@@ -251,6 +291,7 @@ impl Default for Designer {
             toolbox_kind: ToolboxControl::Label,
             confirm_remove: false,
             text_draft: None,
+            style_draft: None,
         }
     }
 }
@@ -268,6 +309,7 @@ impl Designer {
                             self.notice = m.notice;
                             self.selected = None;
                             self.text_draft = None;
+                            self.style_draft = None;
                         }
                         Err(e) => self.error = e,
                     }
@@ -374,6 +416,7 @@ impl Designer {
                 self.group.clear();
                 self.confirm_remove = false;
                 self.text_draft = None;
+                self.style_draft = None;
                 self.history = History::default();
                 self.drag = None;
                 self.error.clear();
@@ -394,6 +437,7 @@ impl Designer {
                 self.group.clear();
                 self.confirm_remove = false;
                 self.text_draft = None;
+                self.style_draft = None;
                 self.history = History::default();
                 self.drag = None;
                 let path = PathBuf::from(&self.path);
@@ -777,6 +821,16 @@ impl Designer {
                         "Label" => Color32::from_rgb(224, 228, 234),
                         _ => Color32::from_rgb(209, 217, 228),
                     };
+                    let style = self
+                        .style_draft
+                        .as_ref()
+                        .filter(|(index, _)| *index == i && self.selected == Some(i))
+                        .map(|(_, s)| s)
+                        .or_else(|| self.session.as_ref().and_then(|s| s.style(i)));
+                    let fill = style
+                        .and_then(|s| s.back_color)
+                        .and_then(rgb_color)
+                        .unwrap_or(fill);
                     p.rect_filled(cr, if label { 0. } else { 3. }, fill);
                     if !label || self.selected == Some(i) || self.group.contains(&i) {
                         p.rect_stroke(
@@ -823,12 +877,23 @@ impl Designer {
                                 .flatten()
                         })
                         .unwrap_or(fallback);
+                    let title = self
+                        .text_draft
+                        .as_ref()
+                        .filter(|(index, _)| *index == i && self.selected == Some(i))
+                        .map_or(title, |(_, s)| s.as_str());
+                    let font_px = style
+                        .and_then(|s| s.font.as_ref())
+                        .map_or(12., |f| f.height_twips as f32 / 15.);
                     p.text(
                         cr.left_center() + egui::vec2(4., 0.),
                         egui::Align2::LEFT_CENTER,
                         title,
-                        egui::FontId::proportional((12. * scale).clamp(7., 24.)),
-                        Color32::from_rgb(29, 35, 43),
+                        egui::FontId::proportional((font_px * scale).clamp(7., 72.)),
+                        style
+                            .and_then(|s| s.fore_color)
+                            .and_then(rgb_color)
+                            .unwrap_or(Color32::from_rgb(29, 35, 43)),
                     );
                     if c.kind() == "ComboBox" {
                         p.text(
@@ -976,6 +1041,66 @@ impl Designer {
                     }
                     cols[1].label(t("Text properties are read-only", "Текстовые свойства только для чтения"));
                 }
+                if let Some((session, original))=self.session.as_ref().and_then(|s|s.style(index).map(|p|(s,p))) {
+                    if self.style_draft.as_ref().is_none_or(|(i,_)|*i!=index) {
+                        self.style_draft=Some((index,original.clone()));
+                    }
+                    let (_,draft)=self.style_draft.as_mut().unwrap();
+                    cols[1].separator();
+                    cols[1].heading(t("Appearance and tab order","Оформление и порядок перехода"));
+                    cols[1].add_enabled_ui(self.save_rx.is_none(),|ui| {
+                        color_property(ui,"ForeColor",&mut draft.fore_color,0,lang);
+                        color_property(ui,"BackColor",&mut draft.back_color,0xffffff,lang);
+                        if let Some(width)=&mut draft.list_width {
+                            let mut pt=f64::from(*width)*72./2540.;
+                            ui.horizontal(|ui| {
+                                ui.label("ListWidth");
+                                if ui.add(egui::DragValue::new(&mut pt).speed(1.).max_decimals(2).suffix(" pt").range(0.0..=28346.0)).changed() {
+                                    *width=(pt*2540./72.).round() as u32;
+                                }
+                            });
+                            ui.label(t("0 = automatic width","0 = автоматическая ширина"));
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("TabIndex");
+                            ui.add(egui::DragValue::new(&mut draft.tab_index).range(0..=session.preview().controls.len().saturating_sub(1) as i16));
+                        });
+                        if let Some(font)=&mut draft.font {
+                            ui.label("Font");
+                            ui.add(egui::TextEdit::singleline(&mut font.name).char_limit(128));
+                            let mut pt=f64::from(font.height_twips)/20.;
+                            ui.horizontal(|ui| {
+                                ui.label(t("Size","Размер"));
+                                if ui.add(egui::DragValue::new(&mut pt).speed(0.25).max_decimals(2).suffix(" pt").range(1.0..=72.0)).changed() {
+                                    font.height_twips=(pt*20.).round() as u32;
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                for (bit,label) in [(1,t("Bold","Жирный")),(2,t("Italic","Курсив")),(4,t("Underline","Подчёркнутый")),(8,t("Strikeout","Зачёркнутый"))] {
+                                    let mut on=font.effects&bit!=0;
+                                    if ui.checkbox(&mut on,label).changed() {
+                                        if on {font.effects|=bit;} else {font.effects&=!bit;}
+                                    }
+                                }
+                            });
+                        } else {ui.label(t("Font record is read-only","Запись шрифта только для чтения"));}
+                        ui.label(t("Approximate preview: RGB and font size only; no native font rendering.","Условный просмотр: RGB и размер шрифта; без нативного отображения шрифтов."));
+                        if ui.button(t("Reset appearance draft","Сбросить изменения оформления")).clicked() {*draft=original.clone();}
+                    });
+                    let allow=can_save_text && !record_property && draft!=original && self.save_rx.is_none();
+                    if cols[1].add_enabled(allow,egui::Button::new(t("Save appearance to new pair","Сохранить оформление в новой паре"))).clicked() {
+                        let source=Arc::clone(session);
+                        let style=draft.clone();
+                        let out=PathBuf::from(&self.output);
+                        let (tx,rx)=mpsc::channel();
+                        self.error.clear(); self.saved=false;
+                        match std::thread::Builder::new().spawn(move|| {
+                            let _=tx.send(source.save_style(index,&style,&out).map_err(|e|e.to_string()));
+                        }) {
+                            Ok(_)=>self.save_rx=Some(rx), Err(e)=>self.error=e.to_string(),
+                        }
+                    }
+                }
                 if let Some(w) = &c.detail_warning {
                     cols[1].label(w);
                 }
@@ -983,6 +1108,20 @@ impl Designer {
                 cols[1].label(t("Select a control", "Выберите элемент"));
             }
         });
+        if self
+            .text_draft
+            .as_ref()
+            .is_some_and(|(i, _)| self.selected != Some(*i))
+        {
+            self.text_draft = None;
+        }
+        if self
+            .style_draft
+            .as_ref()
+            .is_some_and(|(i, _)| self.selected != Some(*i))
+        {
+            self.style_draft = None;
+        }
         if record_property {
             self.history.record(before_properties);
         }

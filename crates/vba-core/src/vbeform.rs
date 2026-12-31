@@ -867,6 +867,7 @@ pub struct LayoutSession {
     preview: crate::form_preview::FormPreview,
     structural: bool,
     properties: Vec<Option<crate::form_preview::TextProperty>>,
+    styles: Vec<Option<crate::form_preview::StyleProperties>>,
 }
 
 impl LayoutSession {
@@ -908,6 +909,11 @@ impl LayoutSession {
         } else {
             Vec::new()
         };
+        let styles = if structural {
+            crate::form_preview::style_properties(&f, &o)?
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             frm,
             frx,
@@ -916,6 +922,7 @@ impl LayoutSession {
             preview,
             structural,
             properties,
+            styles,
         })
     }
 
@@ -1028,6 +1035,36 @@ impl LayoutSession {
         changes.insert(PathBuf::from("/f"), nf);
         changes.insert(PathBuf::from("/o"), no);
         self.write_pair(&text, &frame, changes, &expected, out)
+    }
+
+    pub fn style(&self, index: usize) -> Option<&crate::form_preview::StyleProperties> {
+        self.styles.get(index).and_then(Option::as_ref)
+    }
+
+    /// Save a verified appearance and tab-order edit, keeping the FRM bytes.
+    pub fn save_style(
+        &self,
+        index: usize,
+        style: &crate::form_preview::StyleProperties,
+        out: &Path,
+    ) -> Result<()> {
+        if self.style(index).is_none() {
+            return Err(Error::format("style unavailable for this control"));
+        }
+        let text = decode(&self.frm, self.code_page)?;
+        let (frame, mut c) = pair(&text, &self.frx, &self.filename)?;
+        let f = read_stream(&mut c, Path::new("/f"))?;
+        let o = read_stream(&mut c, Path::new("/o"))?;
+        drop(c);
+        let (nf, no) = crate::form_preview::edit_style(&f, &o, index, style)?;
+        let mut changes = ResourceEdits::new();
+        if nf != f {
+            changes.insert(PathBuf::from("/f"), nf);
+        }
+        if no != o {
+            changes.insert(PathBuf::from("/o"), no);
+        }
+        self.write_pair(&text, &frame, changes, &self.preview, out)
     }
 
     fn write_pair(
