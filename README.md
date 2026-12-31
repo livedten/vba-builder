@@ -4,7 +4,7 @@
 
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Status: 0.9.6-alpha.2 — experimental SWP creation, Office package adapter, references, local diagnostics, repeatability checks and cross-platform Focus GUI preview; not a VBA compiler.**
+**Status: 0.9.7-alpha.1 — experimental SWP creation, Office package adapter, references, local diagnostics, repeatability checks and cross-platform Focus GUI preview; not a VBA compiler.**
 
 ## Current scope
 
@@ -82,7 +82,7 @@ FRM/FRX pairs, BAS/CLS sources and a v2 manifest. Use the same `build-project`
 command for either export format. FRM uses the original code page; BAS/CLS use
 UTF-8. See [manifest format](docs/PROJECT.md).
 
-Start the adjacent `vba-builder-gui` (`.exe` on Windows) for the native Rust/egui Focus preview on Windows, Linux and macOS. On Windows x64, `--classic` retains the previous Win32 preview. See [Focus guide](docs/FOCUS.md). The GUI exposes all 44 CLI verbs (47 operation variants), English/Russian labels, native path pickers and resizable DPI-aware layout; it runs the CLI without a shell and requires no Python. See [workflows](docs/WORKFLOWS.md). The export path and rebuilt output must not exist. Keep the template and all exported source files. The build command does not infer module identity changes from filenames; use the dedicated structural commands and re-extract after changing the module set. Source files carry numeric prefixes for collision-safe filenames; their internal VBA names are unchanged. The builder converts UTF-8 back into the original project code page without lossy replacement. UTF-8 text may require conversion before manual import into legacy VBE. Validation checks readability, not VBA syntax, runtime behavior, digital signatures, or host compatibility.
+Start the adjacent `vba-builder-gui` (`.exe` on Windows) for the native Rust/egui Focus preview on Windows, Linux and macOS. On Windows x64, `--classic` retains the previous Win32 preview. See [Focus guide](docs/FOCUS.md). The GUI exposes all 46 CLI verbs (49 operation variants), English/Russian labels, native path pickers and resizable DPI-aware layout; it runs the CLI without a shell and requires no Python. See [workflows](docs/WORKFLOWS.md). The export path and rebuilt output must not exist. Keep the template and all exported source files. The build command does not infer module identity changes from filenames; use the dedicated structural commands and re-extract after changing the module set. Source files carry numeric prefixes for collision-safe filenames; their internal VBA names are unchanged. The builder converts UTF-8 back into the original project code page without lossy replacement. UTF-8 text may require conversion before manual import into legacy VBE. Validation checks readability, not VBA syntax, runtime behavior, digital signatures, or host compatibility.
 
 For limitations, cache handling, and a manual SOLIDWORKS test procedure, see [template rebuilding](docs/REBUILD.md).
 

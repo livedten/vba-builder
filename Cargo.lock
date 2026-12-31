@@ -3075,26 +3075,27 @@ dependencies = [
 
 [[package]]
 name = "vba-builder"
-version = "0.9.6-alpha.2"
+version = "0.9.7-alpha.1"
 dependencies = [
  "vba-core",
 ]
 
 [[package]]
 name = "vba-builder-gui"
-version = "0.9.6-alpha.2"
+version = "0.9.7-alpha.1"
 dependencies = [
  "eframe",
  "png",
  "rfd",
  "serde",
  "toml",
+ "vba-core",
  "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "vba-core"
-version = "0.9.6-alpha.2"
+version = "0.9.7-alpha.1"
 dependencies = [
  "cfb",
  "encoding_rs",

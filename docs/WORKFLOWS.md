@@ -157,7 +157,7 @@ The default launcher is now [Focus](FOCUS.md) on Windows/Linux/macOS. Add `--cla
 
 Extract the Windows CI package and run `vba-builder-gui.exe`. Keep
 `vba-builder.exe` beside it. No Python installation is needed.
-Choose one of 47 operations (all CLI verbs plus the three native-code-page
+Choose one of 49 operations (all CLI verbs plus the three native-code-page
 class variants), enter local paths or use **Browse… / Обзор…** and select
 Run operation / Выполнить. A file dialog chooses an existing input or a new
 file path; choosing a new directory selects an existing parent and suggests

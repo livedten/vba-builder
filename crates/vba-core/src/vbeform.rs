@@ -785,3 +785,59 @@ mod attribute_tests {
         );
     }
 }
+
+fn preview_frame(frame: &Frame, f: &[u8], o: &[u8]) -> Result<crate::form_preview::FormPreview> {
+    let g = geometry(frame)?;
+    let caption = frame
+        .properties
+        .get("Caption")
+        .and_then(|s| s.strip_prefix('"'))
+        .and_then(|s| s.strip_suffix('"'))
+        .map(|s| s.replace("\"\"", "\""))
+        .unwrap_or_else(|| frame.name.clone());
+    Ok(crate::form_preview::FormPreview {
+        name: frame.name.clone(),
+        caption,
+        client_twips: [g[2] - GEOMETRY[2].1, g[3] - GEOMETRY[3].1],
+        controls: crate::form_preview::controls(f, o)?,
+    })
+}
+
+/// Inspect the explicit adjacent VBE pair without writing files or activating controls.
+pub fn preview_pair(
+    frm: &Path,
+    frx: &Path,
+    code_page: u16,
+) -> Result<crate::form_preview::FormPreview> {
+    let (frame, mut c) = read_pair(frm, frx, code_page)?;
+    let f = read_stream(&mut c, Path::new("/f"))?;
+    let o = read_stream(&mut c, Path::new("/o"))?;
+    preview_frame(&frame, &f, &o)
+}
+
+/// Read the named UserForm from an existing standalone VBA project.
+pub fn preview_project(project: &Path, name: &str) -> Result<crate::form_preview::FormPreview> {
+    let s = forms::snapshot(project, name)?;
+    let get = |key: &str| -> Result<&[u8]> {
+        let entry = s
+            .designer
+            .entries
+            .iter()
+            .find(|e| e.path.len() == 1 && e.path[0].eq_ignore_ascii_case(key))
+            .ok_or_else(|| Error::format("missing designer stream"))?;
+        let file = entry
+            .file
+            .as_ref()
+            .ok_or_else(|| Error::format("expected designer stream"))?;
+        s.blobs
+            .iter()
+            .find(|(f, _)| f == file)
+            .map(|(_, b)| b.as_slice())
+            .ok_or_else(|| Error::format("missing designer blob"))
+    };
+    let frame = parse_frame(&decode(get(FRAME)?, s.designer.code_page)?)?;
+    if frame.name != s.designer.module {
+        return Err(Error::format("designer identity mismatch"));
+    }
+    preview_frame(&frame, get("f")?, get("o")?)
+}

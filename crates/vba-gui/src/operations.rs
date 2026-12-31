@@ -347,6 +347,18 @@ pub const OPERATIONS: &[Operation] = &[
         native
     ),
     op!(
+        "Inspect form layout",
+        "Просмотр свойств формы",
+        "preview-form",
+        [TEMPLATE, MODULE]
+    ),
+    op!(
+        "Inspect native form pair layout",
+        "Просмотр свойств пары FRM / FRX",
+        "preview-vbe-form",
+        [FRM, FRX, CP]
+    ),
+    op!(
         "Export form snapshot",
         "Экспорт снимка формы",
         "export-form",

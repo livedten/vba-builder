@@ -2156,3 +2156,59 @@ fn diagnostics_distinguish_office_package_from_embedded_project() {
         );
     }
 }
+
+#[test]
+fn preview_native_pair_matches_project_and_keeps_bytes() {
+    use vba_core::vbeform;
+    let temp = Temp::new();
+    let input = temp.0.join("preview.swp");
+    direct_form_fixture(&input);
+    // Original synthetic MS-OFORMS records: one CommandButton at a known position.
+    let mut object = vec![0, 2, 20, 0];
+    object.extend(0x28u32.to_le_bytes()); // caption + size
+    object.extend(0x80000003u32.to_le_bytes());
+    object.extend(b"Run\0");
+    object.extend(1200u32.to_le_bytes());
+    object.extend(500u32.to_le_bytes());
+    let mut site = vec![0, 0, 28, 0];
+    site.extend(0x1a1u32.to_le_bytes()); // name, stream length, class, position
+    site.extend(0x80000003u32.to_le_bytes());
+    site.extend((object.len() as u32).to_le_bytes());
+    site.extend(17u16.to_le_bytes());
+    site.extend([0, 0]);
+    site.extend(b"Run\0");
+    site.extend(100u32.to_le_bytes());
+    site.extend(200u32.to_le_bytes());
+    let mut f = vec![0, 4, 12, 0];
+    f.extend(0x08000040u32.to_le_bytes());
+    f.extend(0x8004u32.to_le_bytes());
+    f.extend(32000u32.to_le_bytes());
+    f.extend(1u32.to_le_bytes());
+    f.extend(((4 + site.len()) as u32).to_le_bytes());
+    f.extend([0, 1, 0, 0]);
+    f.extend(site);
+    {
+        let mut c = cfb::open_rw(&input).unwrap();
+        for (name, data) in [("/apc/Dialog/f", f), ("/apc/Dialog/o", object)] {
+            let mut s = c.open_stream(name).unwrap();
+            s.set_len(0).unwrap();
+            s.write_all(&data).unwrap();
+        }
+        c.flush().unwrap();
+    }
+    let before = fs::read(&input).unwrap();
+    let p = vbeform::preview_project(&input, "Dialog").unwrap();
+    assert_eq!(p.controls[0].caption.as_deref(), Some("Run"));
+    assert_eq!(p.controls[0].size, Some([1200, 500]));
+    let dir = temp.0.join("pair");
+    vbeform::export(&input, "Dialog", &dir).unwrap();
+    let frm = dir.join("Dialog.frm");
+    let frx = dir.join("Dialog.frx");
+    let pair_before = (fs::read(&frm).unwrap(), fs::read(&frx).unwrap());
+    assert_eq!(vbeform::preview_pair(&frm, &frx, 1251).unwrap(), p);
+    assert_eq!(fs::read(&input).unwrap(), before);
+    assert_eq!(
+        (fs::read(&frm).unwrap(), fs::read(&frx).unwrap()),
+        pair_before
+    );
+}

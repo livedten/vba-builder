@@ -5,6 +5,7 @@ pub mod compression;
 pub mod create;
 pub mod diagnostics;
 pub mod dir;
+pub mod form_preview;
 pub mod forms;
 pub mod hostkit;
 pub mod manifest;

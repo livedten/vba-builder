@@ -37,6 +37,7 @@ struct Focus {
     worker: Option<Receiver<ResultLog>>,
     smoke_window: bool,
     settings_warning: bool,
+    designer: crate::form_designer::Designer,
 }
 impl Focus {
     fn new(requested: Option<Language>, settings: Option<PathBuf>, smoke_window: bool) -> Self {
@@ -75,6 +76,7 @@ impl Focus {
             worker: None,
             smoke_window,
             settings_warning: false,
+            designer: Default::default(),
         };
         app.select(OPERATIONS.iter().position(|op| op.verb == "create-swp"));
         app
@@ -349,6 +351,12 @@ impl Focus {
                     self.select(model::filtered(cat, "").first().copied());
                 }
             });
+        }
+        if self.cat == Category::Forms {
+            egui::CollapsingHeader::new(self.t("Visual form preview", "Визуальный просмотр форм"))
+                .default_open(true)
+                .show(ui, |ui| self.designer.ui(ui, self.lang));
+            ui.separator();
         }
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal(|ui| {

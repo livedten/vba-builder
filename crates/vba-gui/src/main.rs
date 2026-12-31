@@ -4,6 +4,7 @@
 mod dialogs;
 mod focus_model;
 mod focus_ui;
+mod form_designer;
 mod icon_asset;
 mod operations;
 #[cfg(all(windows, target_arch = "x86_64"))]

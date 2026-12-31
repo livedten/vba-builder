@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.7-alpha.1 — 2026-12-31
+
+- Experimental read-only Focus Form Designer for standalone projects and adjacent FRM/FRX pairs: saved site names, positions, types, supported control dimensions and captions. No VBA/ActiveX execution. Unsupported records are explicitly identified; rendering is approximate.
+
 ## 0.9.6-alpha.2 — 2026-12-31
 
 - Adopt the graphite-and-blue Focus Design icon as the primary project identity across GUI, PE resources, Linux desktop, macOS bundle and README.

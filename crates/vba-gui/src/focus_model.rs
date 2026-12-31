@@ -70,6 +70,8 @@ pub fn category(verb: &str) -> Option<Category> {
         "add-vbe-form"
         | "remove-form"
         | "add-form"
+        | "preview-form"
+        | "preview-vbe-form"
         | "export-form"
         | "verify-form"
         | "export-vbe-form"
