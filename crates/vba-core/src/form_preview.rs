@@ -288,40 +288,76 @@ fn site(data: &mut Read<'_>, depth: u8) -> Result<(Control, usize, Option<usize>
     ))
 }
 
+fn object_layout(class: u16) -> &'static [(usize, usize)] {
+    if class == 17 {
+        &[
+            (0, 4),
+            (1, 4),
+            (2, 4),
+            (3, 4),
+            (4, 4),
+            (6, 1),
+            (7, 2),
+            (8, 2),
+            (10, 2),
+        ]
+    } else if class == 21 {
+        &[
+            (0, 4),
+            (1, 4),
+            (2, 4),
+            (3, 4),
+            (4, 4),
+            (6, 1),
+            (7, 4),
+            (8, 2),
+            (9, 2),
+            (10, 2),
+            (11, 2),
+            (12, 2),
+        ]
+    } else {
+        &[
+            (0, 4),
+            (1, 4),
+            (2, 4),
+            (3, 4),
+            (4, 1),
+            (5, 1),
+            (6, 1),
+            (7, 1),
+            (9, 2),
+            (10, 4),
+            (11, 2),
+            (12, 2),
+            (13, 2),
+            (14, 2),
+            (15, 2),
+            (16, 1),
+            (17, 1),
+            (18, 1),
+            (20, 1),
+            (21, 1),
+            (22, 4),
+            (23, 4),
+            (24, 4),
+            (25, 4),
+            (26, 4),
+            (27, 2),
+            (28, 2),
+            (29, 2),
+            (32, 4),
+        ]
+    }
+}
+
 fn details(c: &mut Control, bytes: &[u8]) -> Result<usize> {
     let mut offset = None;
     let mut source = Read::new(bytes);
     let mut r = source.record(0x0200)?;
     if c.class_index == 17 || c.class_index == 21 {
         let mask = u64::from(r.u32()?);
-        let layout: &[(usize, usize)] = if c.class_index == 17 {
-            &[
-                (0, 4),
-                (1, 4),
-                (2, 4),
-                (3, 4),
-                (4, 4),
-                (6, 1),
-                (7, 2),
-                (8, 2),
-                (10, 2),
-            ]
-        } else {
-            &[
-                (0, 4),
-                (1, 4),
-                (2, 4),
-                (3, 4),
-                (4, 4),
-                (6, 1),
-                (7, 4),
-                (8, 2),
-                (9, 2),
-                (10, 2),
-                (11, 2),
-                (12, 2),
-            ]
-        };
+        let layout = object_layout(c.class_index);
         if mask >> if c.class_index == 17 { 11 } else { 13 } != 0 {
             return Err(Error::format("unknown label/button properties"));
         }
@@ -338,41 +374,7 @@ fn details(c: &mut Control, bytes: &[u8]) -> Result<usize> {
         if mask >> 33 != 0 || has(mask, 19) || has(mask, 30) {
             return Err(Error::format("unknown MorphData properties"));
         }
-        let v = fields(
-            &mut r,
-            mask,
-            &[
-                (0, 4),
-                (1, 4),
-                (2, 4),
-                (3, 4),
-                (4, 1),
-                (5, 1),
-                (6, 1),
-                (7, 1),
-                (9, 2),
-                (10, 4),
-                (11, 2),
-                (12, 2),
-                (13, 2),
-                (14, 2),
-                (15, 2),
-                (16, 1),
-                (17, 1),
-                (18, 1),
-                (20, 1),
-                (21, 1),
-                (22, 4),
-                (23, 4),
-                (24, 4),
-                (25, 4),
-                (26, 4),
-                (27, 2),
-                (28, 2),
-                (29, 2),
-                (32, 4),
-            ],
-        )?;
+        let v = fields(&mut r, mask, object_layout(c.class_index))?;
         if has(mask, 8) {
             offset = Some(4 + r.pos);
             c.size = Some(r.point()?);
@@ -932,6 +934,190 @@ pub(crate) fn edit_structure(
     Ok((prefix, objects, expected))
 }
 
+/// Bounded text properties; ComboBox values may be list-bound and are read-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextProperty {
+    Caption,
+    Value,
+}
+
+pub(crate) fn text_property(c: &Control, object: &[u8]) -> Result<TextProperty> {
+    let mut checked = c.clone();
+    details(&mut checked, object)?;
+    match c.class_index {
+        17 | 21 => Ok(TextProperty::Caption),
+        23 | 26..=28 => {
+            let mut source = Read::new(object);
+            let mut r = source.record(0x0200)?;
+            let mask = u64::from(r.u32()?) | (u64::from(r.u32()?) << 32);
+            let v = fields(&mut r, mask, object_layout(c.class_index))?;
+            let style = if has(mask, 6) { v[6] } else { 1 };
+            let expected = match c.class_index {
+                23 => 1,
+                26 => 4,
+                27 => 5,
+                28 => 6,
+                _ => unreachable!(),
+            };
+            if style != expected {
+                return Err(Error::format("control class and DisplayStyle differ"));
+            }
+            if c.class_index != 23 {
+                return Ok(TextProperty::Caption);
+            }
+            if v[9] != 0 || v[3] != 0 || has(mask, 11) || has(mask, 12) {
+                return Err(Error::format("password or restricted TextBox"));
+            }
+            Ok(TextProperty::Value)
+        }
+        _ => Err(Error::format("unsupported text property")),
+    }
+}
+
+fn site_text_property(c: &Control, site: &[u8], object: &[u8]) -> Result<TextProperty> {
+    let property = text_property(c, object)?;
+    let mask = u32::from_le_bytes(site[4..8].try_into().unwrap());
+    if property == TextProperty::Value && mask & ((1 << 13) | (1 << 14)) != 0 {
+        return Err(Error::format("bound TextBox value is read-only"));
+    }
+    Ok(property)
+}
+
+pub(crate) fn text_properties(f: &[u8], o: &[u8]) -> Result<Vec<Option<TextProperty>>> {
+    let p = validated_structure(f, o)?;
+    Ok(p.controls
+        .iter()
+        .zip(p.records)
+        .map(|((c, _), r)| site_text_property(c, &f[r.site], &o[r.object]).ok())
+        .collect())
+}
+
+/// Rebuild the selected record's documented DataBlock, replacing exactly one
+/// ExtraDataBlock string. Keep the opaque, size-independent stream tail verbatim.
+fn rewrite_text(
+    c: &Control,
+    object: &[u8],
+    property: TextProperty,
+    value: &str,
+) -> Result<Vec<u8>> {
+    if text_property(c, object)? != property
+        || value.encode_utf16().count() > 1024
+        || value.chars().any(char::is_control)
+    {
+        return Err(Error::format("unsupported or out-of-range text property"));
+    }
+    let morph = !matches!(c.class_index, 17 | 21);
+    let mut source = Read::new(object);
+    let mut r = source.record(0x0200)?;
+    let mut mask = u64::from(r.u32()?);
+    if morph {
+        mask |= u64::from(r.u32()?) << 32;
+    }
+    let bit = if !morph {
+        3
+    } else if property == TextProperty::Caption {
+        23
+    } else {
+        22
+    };
+    let layout = object_layout(c.class_index);
+    let mut v = fields(&mut r, mask, layout)?;
+    let extra_start = r.pos;
+    if morph {
+        r.point()?;
+        if bit == 23 && has(mask, 22) {
+            r.string(v[22])?;
+        }
+    }
+    let start = r.pos;
+    if has(mask, bit) {
+        r.string(v[bit])?;
+    }
+    let end = r.pos;
+
+    let mut encoded = Vec::new();
+    if value.is_empty() {
+        mask &= !(1 << bit);
+    } else {
+        mask |= 1 << bit;
+        // Compressed fmString omits zero high bytes; otherwise use UTF-16LE.
+        if value.chars().all(|c| u32::from(c) <= 255) {
+            encoded.extend(value.chars().map(|c| c as u8));
+            v[bit] = 0x8000_0000 | encoded.len() as u32;
+        } else {
+            encoded.extend(value.encode_utf16().flat_map(u16::to_le_bytes));
+            v[bit] = encoded.len() as u32;
+        }
+        pad4(&mut encoded);
+    }
+    let mut body = Vec::new();
+    if morph {
+        body.extend(mask.to_le_bytes());
+    } else {
+        body.extend((mask as u32).to_le_bytes());
+    }
+    for &(b, n) in layout {
+        if has(mask, b) {
+            body.resize(body.len().next_multiple_of(n), 0);
+            body.extend(&v[b].to_le_bytes()[..n]);
+        }
+    }
+    pad4(&mut body);
+    body.extend_from_slice(&r.bytes[extra_start..start]);
+    body.extend(encoded);
+    body.extend_from_slice(&r.bytes[end..]);
+    let mut result = record_bytes(0x0200, &body)?;
+    result.extend_from_slice(&object[source.pos..]);
+    Ok(result)
+}
+
+pub(crate) fn edit_text(
+    f: &[u8],
+    o: &[u8],
+    index: usize,
+    property: TextProperty,
+    value: &str,
+) -> Result<(Vec<u8>, Vec<u8>, Vec<Control>)> {
+    let p = validated_structure(f, o)?;
+    let (control, _) = p
+        .controls
+        .get(index)
+        .ok_or_else(|| Error::format("unknown control"))?;
+    let old = match property {
+        TextProperty::Caption => &control.caption,
+        TextProperty::Value => &control.value,
+    };
+    if old.as_deref().unwrap_or("") == value {
+        return Err(Error::format("no changed text property"));
+    }
+    let r = &p.records[index];
+    if site_text_property(control, &f[r.site.clone()], &o[r.object.clone()])? != property {
+        return Err(Error::format("unsupported text property"));
+    }
+    let object = rewrite_text(control, &o[r.object.clone()], property, value)?;
+    let mut new_o = o.to_vec();
+    new_o.splice(r.object.clone(), object.iter().copied());
+    let mut new_f = f.to_vec();
+    // Site mask is followed by 4-byte fields 0..5, with ObjectStreamSize bit 5.
+    let mask = u32::from_le_bytes(f[r.site.start + 4..r.site.start + 8].try_into().unwrap());
+    if mask & (1 << 5) == 0 {
+        return Err(Error::format("missing ObjectStreamSize"));
+    }
+    let offset = r.site.start + 8 + 4 * (mask & 0x1f).count_ones() as usize;
+    new_f[offset..offset + 4].copy_from_slice(&(object.len() as u32).to_le_bytes());
+    let mut expected = p.controls.into_iter().map(|(c, _)| c).collect::<Vec<_>>();
+    let replacement = (!value.is_empty()).then(|| value.to_owned());
+    match property {
+        TextProperty::Caption => expected[index].caption = replacement,
+        TextProperty::Value => expected[index].value = replacement,
+    }
+    let after = validated_structure(&new_f, &new_o)?;
+    if after.controls.iter().map(|(c, _)| c).ne(expected.iter()) {
+        return Err(Error::format("text property verification failed"));
+    }
+    Ok((new_f, new_o, expected))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1037,6 +1223,81 @@ mod tests {
         f.extend(sites);
         (f, o)
     }
+    #[test]
+    fn text_properties_roundtrip_unicode_and_missing_defaults() {
+        let (f, mut o) = structural_fixture();
+        // Opaque TextProps tail remains unchanged.
+        let mut f = f;
+        let p = parse_layout(&f, &o).unwrap();
+        let at = p.records[0].site.start + 20;
+        o.extend([0, 2, 4, 0, 0, 0, 0, 0]);
+        f[at..at + 4].copy_from_slice(&(o.len() as u32).to_le_bytes());
+        let (f, o, c) = edit_text(&f, &o, 0, TextProperty::Caption, "Русский ✨").unwrap();
+        assert_eq!(c[0].caption.as_deref(), Some("Русский ✨"));
+        assert!(o.ends_with(&[0, 2, 4, 0, 0, 0, 0, 0]));
+        let (f, o, c) = edit_text(&f, &o, 0, TextProperty::Caption, "").unwrap();
+        assert_eq!(c[0].caption, None);
+        let (f, o, _) = edit_structure(
+            &f,
+            &o,
+            &StructureEdit::Add {
+                kind: ToolboxControl::TextBox,
+                name: "TextBox1".into(),
+                position: [10, 20],
+                size: [300, 200],
+            },
+        )
+        .unwrap();
+        let before = parse_layout(&f, &o).unwrap();
+        let (nf, no, c) = edit_text(&f, &o, 1, TextProperty::Value, "Привет").unwrap();
+        assert_eq!(c[1].value.as_deref(), Some("Привет"));
+        let after = parse_layout(&nf, &no).unwrap();
+        assert_eq!(
+            f[before.records[0].site.clone()],
+            nf[after.records[0].site.clone()]
+        );
+        assert_eq!(
+            o[before.records[0].object.clone()],
+            no[after.records[0].object.clone()]
+        );
+        assert_eq!(c[1].size, Some([300, 200]));
+        assert!(edit_text(&nf, &no, 1, TextProperty::Value, "Привет").is_err());
+        assert!(edit_text(&nf, &no, 1, TextProperty::Value, "a\0b").is_err());
+        assert!(edit_text(&nf, &no, 0, TextProperty::Value, "a").is_err());
+        assert!(edit_text(&nf, &no, 1, TextProperty::Value, &"x".repeat(1025)).is_err());
+    }
+
+    #[test]
+    fn text_rewrite_checks_type_and_password_and_preserves_other_data() {
+        let c = Control {
+            name: "CheckBox1".into(),
+            class_index: 26,
+            depth: 0,
+            position: Some([10, 20]),
+            size: Some([300, 200]),
+            caption: None,
+            value: None,
+            detail_warning: None,
+        };
+        let o = object_record(ToolboxControl::CheckBox, "CheckBox1", [300, 200]).unwrap();
+        let changed = rewrite_text(&c, &o, TextProperty::Caption, "Check").unwrap();
+        let mut after = c.clone();
+        details(&mut after, &changed).unwrap();
+        assert_eq!(after.caption.as_deref(), Some("Check"));
+        assert_eq!(after.size, c.size);
+        assert!(changed.ends_with(&o[o.len() - 8..]));
+        let mut wrong = c.clone();
+        wrong.class_index = 23;
+        assert!(rewrite_text(&wrong, &o, TextProperty::Value, "x").is_err());
+        let mut body = Vec::new();
+        body.extend(((1u64 << 8) | (1 << 9) | (1 << 31)).to_le_bytes());
+        body.extend(42u16.to_le_bytes()); // PasswordChar
+        pad4(&mut body);
+        add_point(&mut body, [300, 200]);
+        let password = record_bytes(0x0200, &body).unwrap();
+        assert!(rewrite_text(&wrong, &password, TextProperty::Value, "x").is_err());
+    }
+
     #[test]
     fn toolbox_roundtrip_all_types_and_keep_records() {
         let (mut f, mut o) = structural_fixture();

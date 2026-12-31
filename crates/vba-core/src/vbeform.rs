@@ -866,6 +866,7 @@ pub struct LayoutSession {
     code_page: u16,
     preview: crate::form_preview::FormPreview,
     structural: bool,
+    properties: Vec<Option<crate::form_preview::TextProperty>>,
 }
 
 impl LayoutSession {
@@ -902,6 +903,11 @@ impl LayoutSession {
         if !identifier(&preview.name) || filename != format!("{}.frx", preview.name) {
             return Err(Error::format("form pair identity differs from filename"));
         }
+        let properties = if structural {
+            crate::form_preview::text_properties(&f, &o)?
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             frm,
             frx,
@@ -909,6 +915,7 @@ impl LayoutSession {
             code_page,
             preview,
             structural,
+            properties,
         })
     }
 
@@ -986,6 +993,35 @@ impl LayoutSession {
         let o = read_stream(&mut c, Path::new("/o"))?;
         drop(c);
         let (nf, no, controls) = crate::form_preview::edit_structure(&f, &o, edit)?;
+        let mut expected = self.preview.clone();
+        expected.controls = controls;
+        let mut changes = ResourceEdits::new();
+        changes.insert(PathBuf::from("/f"), nf);
+        changes.insert(PathBuf::from("/o"), no);
+        self.write_pair(&text, &frame, changes, &expected, out)
+    }
+
+    pub fn text_property(&self, index: usize) -> Option<crate::form_preview::TextProperty> {
+        self.properties.get(index).copied().flatten()
+    }
+
+    /// Save a single text property into a new pair without modifying VBA code.
+    pub fn save_text(
+        &self,
+        index: usize,
+        property: crate::form_preview::TextProperty,
+        value: &str,
+        out: &Path,
+    ) -> Result<()> {
+        if self.text_property(index) != Some(property) {
+            return Err(Error::format("text property unavailable for this control"));
+        }
+        let text = decode(&self.frm, self.code_page)?;
+        let (frame, mut c) = pair(&text, &self.frx, &self.filename)?;
+        let f = read_stream(&mut c, Path::new("/f"))?;
+        let o = read_stream(&mut c, Path::new("/o"))?;
+        drop(c);
+        let (nf, no, controls) = crate::form_preview::edit_text(&f, &o, index, property, value)?;
         let mut expected = self.preview.clone();
         expected.controls = controls;
         let mut changes = ResourceEdits::new();

@@ -11,7 +11,8 @@ use std::{
 };
 use vba_core::{
     form_preview::{
-        FormPreview, GeometryEdit, StructureEdit, ToolboxControl, editable, valid_geometry,
+        FormPreview, GeometryEdit, StructureEdit, TextProperty, ToolboxControl, editable,
+        valid_geometry,
     },
     vbeform::LayoutSession,
 };
@@ -222,6 +223,7 @@ pub struct Designer {
     drag: Option<DragGesture>,
     toolbox_kind: ToolboxControl,
     confirm_remove: bool,
+    text_draft: Option<(usize, String)>,
 }
 impl Default for Designer {
     fn default() -> Self {
@@ -248,6 +250,7 @@ impl Default for Designer {
             drag: None,
             toolbox_kind: ToolboxControl::Label,
             confirm_remove: false,
+            text_draft: None,
         }
     }
 }
@@ -264,6 +267,7 @@ impl Designer {
                             self.session = m.session;
                             self.notice = m.notice;
                             self.selected = None;
+                            self.text_draft = None;
                         }
                         Err(e) => self.error = e,
                     }
@@ -303,8 +307,8 @@ impl Designer {
         let saving = self.save_rx.is_some();
         ui.heading(t("Form Designer", "Конструктор форм"));
         ui.label(t(
-            "Experimental geometry editor · new FRM/FRX only · no VBA execution",
-            "Экспериментальный редактор геометрии · новая пара FRM/FRX · без VBA",
+            "Experimental form editor · new FRM/FRX only · no VBA execution",
+            "Экспериментальный редактор форм · новая пара FRM/FRX · без VBA",
         ));
         ui.add_enabled_ui(self.rx.is_none() && !dirty && !saving, |ui| {
             let prev = (
@@ -369,6 +373,7 @@ impl Designer {
                 self.selected = None;
                 self.group.clear();
                 self.confirm_remove = false;
+                self.text_draft = None;
                 self.history = History::default();
                 self.drag = None;
                 self.error.clear();
@@ -388,6 +393,7 @@ impl Designer {
                 self.selected = None;
                 self.group.clear();
                 self.confirm_remove = false;
+                self.text_draft = None;
                 self.history = History::default();
                 self.drag = None;
                 let path = PathBuf::from(&self.path);
@@ -793,7 +799,17 @@ impl Designer {
                             egui::StrokeKind::Inside,
                         );
                     }
-                    let fallback = if matches!(c.kind(), "TextBox" | "ComboBox" | "ListBox") {
+                    let fallback = if matches!(
+                        c.kind(),
+                        "TextBox"
+                            | "ComboBox"
+                            | "ListBox"
+                            | "Label"
+                            | "CommandButton"
+                            | "CheckBox"
+                            | "OptionButton"
+                            | "ToggleButton"
+                    ) {
                         ""
                     } else {
                         &c.name
@@ -801,7 +817,11 @@ impl Designer {
                     let title = c
                         .caption
                         .as_deref()
-                        .or(c.value.as_deref())
+                        .or_else(|| {
+                            matches!(c.kind(), "TextBox" | "ComboBox" | "ListBox")
+                                .then_some(c.value.as_deref())
+                                .flatten()
+                        })
                         .unwrap_or(fallback);
                     p.text(
                         cr.left_center() + egui::vec2(4., 0.),
@@ -824,6 +844,12 @@ impl Designer {
         if record_drag {
             self.history.record(before_canvas);
         }
+        let can_save_text = self
+            .session
+            .as_ref()
+            .is_some_and(|s| pending(m, s.preview()).is_empty())
+            && self.save_rx.is_none()
+            && !self.output.trim().is_empty();
         let before_properties = snapshot(m);
         let mut record_property = false;
         ui.columns(2, |cols| {
@@ -914,8 +940,41 @@ impl Designer {
                         cols[1].label(t("Read-only geometry", "Геометрия только для чтения"));
                     }
                 }
-                if let Some(caption) = &c.caption {
-                    cols[1].label(format!("Caption: {caption}"));
+                let index = self.selected.unwrap();
+                if let Some((session, property)) = self.session.as_ref().and_then(|s| s.text_property(index).map(|p| (s, p))) {
+                    let original = match property {
+                        TextProperty::Caption => c.caption.as_deref(),
+                        TextProperty::Value => c.value.as_deref(),
+                    }.unwrap_or("");
+                    if self.text_draft.as_ref().is_none_or(|(i, _)| *i != index) {
+                        self.text_draft = Some((index, original.into()));
+                    }
+                    let (_, draft) = self.text_draft.as_mut().unwrap();
+                    cols[1].label(match property { TextProperty::Caption=>"Caption", TextProperty::Value=>"Value" });
+                    cols[1].add_enabled(self.save_rx.is_none(), egui::TextEdit::singleline(draft).char_limit(1024));
+                    cols[1].label(t("Save to a new folder, then reopen the pair. Save/reset geometry first.", "Сохраните в новую папку и откройте пару. Сначала сохраните/сбросьте геометрию."));
+                    let allow = can_save_text && !record_property && draft != original;
+                    if cols[1].add_enabled(allow, egui::Button::new(t("Save text property to new pair", "Сохранить свойство в новой паре"))).clicked() {
+                        let source = Arc::clone(session);
+                        let value = draft.clone();
+                        let out = PathBuf::from(&self.output);
+                        let (tx, rx) = mpsc::channel();
+                        self.error.clear();
+                        self.saved = false;
+                        match std::thread::Builder::new().spawn(move || {
+                            let _ = tx.send(source.save_text(index, property, &value, &out).map_err(|e|e.to_string()));
+                        }) {
+                            Ok(_)=>self.save_rx=Some(rx), Err(e)=>self.error=e.to_string(),
+                        }
+                    }
+                } else {
+                    if let Some(caption) = &c.caption {
+                        cols[1].label(format!("Caption: {caption}"));
+                    }
+                    if let Some(value) = &c.value {
+                        cols[1].label(format!("Value: {value}"));
+                    }
+                    cols[1].label(t("Text properties are read-only", "Текстовые свойства только для чтения"));
                 }
                 if let Some(w) = &c.detail_warning {
                     cols[1].label(w);

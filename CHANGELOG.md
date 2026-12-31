@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.11-alpha.1 — 2026-12-31
+
+- Experimental Focus Properties Inspector: change Caption of supported root controls and initial Value of an unrestricted TextBox in verified flat forms, with Unicode and empty-default handling. Update documented record lengths and object sizes, preserve VBA code and unrelated resources, and verify a new FRM/FRX pair. One property at a time; native host validation pending.
+
 ## 0.9.10-alpha.1 — 2026-12-31
 
 - Experimental Focus Toolbox: add Label, CommandButton, TextBox, ComboBox and CheckBox, or remove one selected root control into a new FRM/FRX pair. Strict flat-storage validation, monotonic control IDs, contiguous TabIndex, generated names and rejection of form-local code references. Original source and unaffected resources preserved; native host validation pending.

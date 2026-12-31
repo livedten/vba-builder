@@ -4,7 +4,7 @@
 
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Status: 0.9.10-alpha.1 — experimental SWP creation, Office package adapter, references, local diagnostics, repeatability checks and cross-platform Focus GUI with experimental form geometry editing and flat-form Toolbox; not a VBA compiler.**
+**Status: 0.9.11-alpha.1 — experimental SWP creation, Office package adapter, references, local diagnostics, repeatability checks and cross-platform Focus GUI with experimental form geometry editing flat-form Toolbox and bounded text properties; not a VBA compiler.**
 
 ## Current scope
 

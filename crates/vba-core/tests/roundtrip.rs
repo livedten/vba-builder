@@ -2291,6 +2291,36 @@ fn toolbox_writes_new_native_pair_and_preserves_input() {
     let next = vbeform::LayoutSession::from_pair(&frm, &frx, 1251).unwrap();
     assert!(next.structure_supported());
     assert_eq!(next.preview().controls[0].name, "CommandButton1");
+    use vba_core::form_preview::TextProperty;
+    assert_eq!(next.text_property(0), Some(TextProperty::Caption));
+    let caption_out = temp.0.join("caption");
+    next.save_text(0, TextProperty::Caption, "Проверка", &caption_out)
+        .unwrap();
+    let caption_frm = caption_out.join("Dialog.frm");
+    let caption_frx = caption_out.join("Dialog.frx");
+    assert_eq!(fs::read(&caption_frm).unwrap(), before.0);
+    let modified = fs::read(&caption_frx).unwrap();
+    assert!(
+        next.save_text(0, TextProperty::Caption, "Другой текст", &caption_out)
+            .is_err()
+    );
+    assert_eq!(fs::read(&caption_frx).unwrap(), modified);
+    let read = vbeform::LayoutSession::from_pair(&caption_frm, &caption_frx, 1251).unwrap();
+    assert_eq!(
+        read.preview().controls[0].caption.as_deref(),
+        Some("Проверка")
+    );
+    assert_eq!(read.preview().controls[0].name, "CommandButton1");
+    assert_eq!(
+        read.preview().controls[0].size,
+        next.preview().controls[0].size
+    );
+    let no_output = temp.0.join("bad-property");
+    assert!(
+        next.save_text(0, TextProperty::Value, "x", &no_output)
+            .is_err()
+    );
+    assert!(!no_output.exists());
     let second = temp.0.join("second");
     next.save_structure(&StructureEdit::Remove { index: 0 }, &second)
         .unwrap();
