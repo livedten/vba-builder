@@ -18,7 +18,6 @@ use vba_core::{
     references::WorkspaceReferenceEdit,
 };
 
-
 // Draw icons with egui vector primitives, independent of installed fonts.
 fn activity_icon(ui: &mut egui::Ui, active: bool, kind: u8) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(32., 32.), egui::Sense::click());
