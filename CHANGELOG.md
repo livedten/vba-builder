@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Generated Frame and MultiPage pages now support staged leaf control insertion, removal, geometry and supported Caption/Value editing. The inspector selects the design page independently of runtime state. Root-wide IDs and names are verified; nested resource edits carry through FRM/FRX and SWP staging without overwriting the source. Arbitrary native subtrees and parent deletion remain read-only pending verification.
+
 - Shared DPI-scaled outline icons for the Focus IDE activity rail, toolbar, project components, editor tabs and Problems/Output.
 - Compact UserForm Toolbox with Pointer and all 15 pictured control icons. Insertion supports fourteen built-in root control types, including experimental empty Frame/MultiPage containers. Unsupported controls are disabled with explanatory tooltips. RefEdit is Excel-specific. Escape cancels placement.
 - Added ListBox, OptionButton and ToggleButton insertion with documented MorphData DisplayStyle, size and default flags; caption editing for OptionButton/ToggleButton; full FRM/FRX reopen regression test. Improved approximate checkbox/radio/toggle/list previews and replaced ComboBox glyph with a vector chevron.

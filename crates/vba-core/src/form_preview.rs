@@ -1310,6 +1310,51 @@ pub(crate) fn structure_supported(f: &[u8], o: &[u8]) -> bool {
     validated_structure(f, o).is_ok()
 }
 
+/// Verify the generated leaf header and supported, flat streamed controls.
+pub(crate) fn generated_leaf_ids(f: &[u8], o: &[u8], empty: &[u8], minimum: u32) -> Result<Vec<u32>> {
+    let parsed = validated_structure(f, o)?;
+    let template = validated_structure(empty, &[])?;
+    let offset = parsed.max_id_offset.unwrap();
+    let high = max_control_id(f, o)?;
+    if high < minimum || parsed.count_offset != template.count_offset
+        || parsed.max_id_offset != template.max_id_offset
+        || f[..offset] != empty[..offset]
+        || f[offset + 4..parsed.count_offset] != empty[offset + 4..template.count_offset]
+        || parsed.controls.iter().any(|(c, _)| !editable(c))
+    {
+        return Err(Error::format("unrecognized generated container leaf"));
+    }
+    let ids = parsed.records.iter().map(|r| r.meta.id.unwrap()).collect::<Vec<_>>();
+    if ids.iter().any(|id| *id <= minimum) {
+        return Err(Error::format("container child ID overlaps its parent"));
+    }
+    Ok(ids)
+}
+
+pub(crate) fn structure_ids(f: &[u8], o: &[u8]) -> Result<Vec<u32>> {
+    Ok(validated_structure(f, o)?.records.iter().map(|r| r.meta.id.unwrap()).collect())
+}
+
+pub(crate) fn max_control_id(f: &[u8], o: &[u8]) -> Result<u32> {
+    let parsed = validated_structure(f, o)?;
+    let offset = parsed.max_id_offset.unwrap();
+    let id = u32::from_le_bytes(f[offset..offset + 4].try_into().unwrap());
+    if id > i32::MAX as u32 {
+        return Err(Error::format("invalid highest control ID"));
+    }
+    Ok(id)
+}
+
+pub(crate) fn set_max_control_id(f: &mut [u8], o: &[u8], id: u32) -> Result<()> {
+    let old = max_control_id(f, o)?;
+    if id < old || id > i32::MAX as u32 {
+        return Err(Error::format("invalid new highest control ID"));
+    }
+    let offset = validated_structure(f, o)?.max_id_offset.unwrap();
+    f[offset..offset + 4].copy_from_slice(&id.to_le_bytes());
+    Ok(())
+}
+
 /// Rebuild only the site array and object stream, preserving each unaffected site/object
 /// record exactly except required TabIndex renumbering. Reparse and compare independently.
 pub(crate) fn edit_structure(

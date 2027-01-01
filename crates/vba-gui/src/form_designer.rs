@@ -17,7 +17,7 @@ use vba_core::{
         FormPreview, GeometryEdit, StructureEdit, StyleProperties, TextProperty, ToolboxControl,
         editable, valid_geometry,
     },
-    vbeform::{ContainerPreview, LayoutSession},
+    vbeform::{ContainerPreview, ContainerTarget, LayoutSession, NestedEdit},
 };
 
 struct Loaded {
@@ -259,6 +259,7 @@ enum WorkAction {
     Save,
     Commit,
     Structure(StructureEdit),
+    Nested(ContainerTarget, Vec<NestedEdit>),
 }
 struct Staged {
     session: Arc<LayoutSession>,
@@ -286,12 +287,14 @@ fn style_changed(session: &LayoutSession, draft: &Option<(usize, StyleProperties
 }
 fn next_control(
     m: &FormPreview,
+    session: Option<&LayoutSession>,
     kind: ToolboxControl,
     position: [i32; 2],
 ) -> Option<StructureEdit> {
     let name = (1..=2049)
         .map(|i| format!("{}{}", kind.name(), i))
-        .find(|name| !m.controls.iter().any(|c| c.name.eq_ignore_ascii_case(name)))?;
+        .find(|name| !m.controls.iter().any(|c| c.name.eq_ignore_ascii_case(name))
+            && !session.is_some_and(|s| s.contains_control_name(name)))?;
     Some(StructureEdit::Add {
         kind,
         name,
@@ -315,6 +318,7 @@ fn paint_container(
     data: &ContainerPreview,
     factor: f32,
     depth: usize,
+    active_page: usize,
 ) {
     if depth >= 8 || !rect.is_positive() {
         return;
@@ -324,7 +328,7 @@ fn paint_container(
     p.rect_stroke(
         rect,
         2.,
-        egui::Stroke::new(1., Color32::GRAY),
+        egui::Stroke::new(1_f32, Color32::GRAY),
         egui::StrokeKind::Inside,
     );
     let font = egui::FontId::proportional(11.);
@@ -352,7 +356,7 @@ fn paint_container(
             p.rect_filled(
                 tab,
                 2.,
-                if i == 0 {
+                if i == active_page {
                     Color32::WHITE
                 } else {
                     Color32::LIGHT_GRAY
@@ -361,7 +365,7 @@ fn paint_container(
             p.rect_stroke(
                 tab,
                 2.,
-                egui::Stroke::new(1., Color32::GRAY),
+                egui::Stroke::new(1_f32, Color32::GRAY),
                 egui::StrokeKind::Inside,
             );
             p.text(
@@ -377,9 +381,9 @@ fn paint_container(
             }
         }
         origin.y += 18.;
-        // The first page is shown for design inspection, not as a simulated runtime selection.
+        // The selected design page is independent of the persisted runtime value.
         data.children
-            .first()
+            .get(active_page)
             .and_then(|c| c.container.as_ref())
             .map_or(&data.children, |page| &page.children)
     };
@@ -403,7 +407,7 @@ fn paint_container(
             continue;
         }
         if let Some(container) = &child.container {
-            paint_container(&p, cr, container, factor, depth + 1);
+            paint_container(&p, cr, container, factor, depth + 1, 0);
         } else {
             let q = p.with_clip_rect(cr.intersect(p.clip_rect()));
             let label = child
@@ -417,7 +421,7 @@ fn paint_container(
                 q.rect_stroke(
                     cr,
                     2.,
-                    egui::Stroke::new(1., Color32::GRAY),
+                    egui::Stroke::new(1_f32, Color32::GRAY),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -430,6 +434,159 @@ fn paint_container(
             );
         }
     }
+}
+
+#[derive(Default)]
+struct NestedPanel {
+    root_name: String,
+    page: usize,
+    selected: Option<usize>,
+    draft: Option<NestedDraft>,
+    confirm_remove: bool,
+}
+struct NestedDraft {
+    index: usize,
+    geometry: [i32; 4],
+    text: String,
+}
+
+impl NestedPanel {
+    fn pending(&self, session: &LayoutSession, root: usize) -> Option<(ContainerTarget, Vec<NestedEdit>)> {
+        if session.preview().controls.get(root)?.name != self.root_name { return None; }
+        let target = ContainerTarget { root, page: (!session.container(root)?.page_labels.is_empty()).then_some(self.page) };
+        let draft = self.draft.as_ref()?;
+        let child = session.nested_surface(target)?.children.get(draft.index)?;
+        let pos = child.control.position?;
+        let size = child.control.size?;
+        let mut edits = Vec::new();
+        if draft.geometry != [pos[0], pos[1], size[0], size[1]] {
+            edits.push(NestedEdit::Geometry(GeometryEdit { index: draft.index, position: [draft.geometry[0], draft.geometry[1]], size: [draft.geometry[2], draft.geometry[3]] }));
+        }
+        let old_text = match child.text_property {
+            Some(TextProperty::Caption) => child.control.caption.as_deref(),
+            Some(TextProperty::Value) => child.control.value.as_deref(),
+            None => None,
+        }.unwrap_or("");
+        if let Some(property) = child.text_property.filter(|_| draft.text != old_text) {
+            edits.push(NestedEdit::Text { index: draft.index, property, value: draft.text.clone() });
+        }
+        (!edits.is_empty()).then_some((target, edits))
+    }
+}
+
+fn nested_panel(
+    ui: &mut egui::Ui,
+    lang: Language,
+    session: &LayoutSession,
+    root: usize,
+    state: &mut NestedPanel,
+    kind: &mut ToolboxControl,
+    allow: bool,
+) -> Option<WorkAction> {
+    let t = |en, ru| lang.text(en, ru);
+    let data = session.container(root)?;
+    let name = &session.preview().controls.get(root)?.name;
+    if state.root_name != *name {
+        *state = NestedPanel { root_name: name.clone(), ..Default::default() };
+    }
+    let pending = state.pending(session, root).is_some();
+    ui.strong(t("Container", "Контейнер"));
+    if !data.page_labels.is_empty() {
+        let old_page = state.page;
+        state.page = state.page.min(data.page_labels.len() - 1);
+        ui.add_enabled_ui(allow && !pending, |ui| { egui::ComboBox::from_id_salt("nested_page").selected_text(&data.page_labels[state.page]).show_ui(ui, |ui| {
+            for (page, label) in data.page_labels.iter().enumerate() {
+                ui.selectable_value(&mut state.page, page, label);
+            }
+        }); });
+        if state.page != old_page {
+            state.selected = None;
+            state.draft = None;
+            state.confirm_remove = false;
+        }
+    }
+    let target = ContainerTarget { root, page: (!data.page_labels.is_empty()).then_some(state.page) };
+    let surface = session.nested_surface(target)?;
+    let can_edit = allow && session.structure_supported();
+    if !session.structure_supported() {
+        ui.label(t("Native container is read-only", "Нативный контейнер только для чтения"));
+    }
+    ui.label(format!("{} × {} pt", (surface.size[0] as f32 * 72. / 2540.).round(), (surface.size[1] as f32 * 72. / 2540.).round()));
+    let mut action = None;
+    ui.add_enabled_ui(can_edit && !pending, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            egui::ComboBox::from_id_salt("nested_kind").selected_text(kind.name()).show_ui(ui, |ui| {
+                for candidate in ToolboxControl::ALL.into_iter().filter(|c| !matches!(c, ToolboxControl::Frame | ToolboxControl::MultiPage)) {
+                    ui.selectable_value(kind, candidate, candidate.name());
+                }
+            });
+            if ui.add_enabled(!matches!(*kind, ToolboxControl::Frame | ToolboxControl::MultiPage), egui::Button::new(t("Add", "Добавить"))).clicked() {
+                if let Some(edit) = next_control(session.preview(), Some(session), *kind, [200, 200]) {
+                    action = Some(WorkAction::Nested(target, vec![NestedEdit::Structure(edit)]));
+                }
+            }
+        });
+    });
+    let old = state.selected;
+    egui::ScrollArea::vertical().id_salt("nested_children").max_height(120.).show(ui, |ui| {
+        for (index, child) in surface.children.iter().enumerate() {
+            if ui.add_enabled_ui(allow && (!pending || state.selected == Some(index)), |ui| ui.selectable_label(state.selected == Some(index), format!("{} · {}", child.control.name, child.control.kind()))).inner.clicked() {
+                state.selected = Some(index);
+            }
+        }
+    });
+    if state.selected != old {
+        state.draft = None;
+        state.confirm_remove = false;
+    }
+    let Some(index) = state.selected else { return action; };
+    let Some(child) = surface.children.get(index) else { state.selected = None; state.draft = None; return action; };
+    let (Some(pos), Some(size)) = (child.control.position, child.control.size) else { return action; };
+    let original = [pos[0], pos[1], size[0], size[1]];
+    let original_text = match child.text_property {
+        Some(TextProperty::Caption) => child.control.caption.as_deref(),
+        Some(TextProperty::Value) => child.control.value.as_deref(),
+        None => None,
+    }.unwrap_or("");
+    if state.draft.as_ref().is_none_or(|d| d.index != index) {
+        state.draft = Some(NestedDraft { index, geometry: original, text: original_text.into() });
+    }
+    let draft = state.draft.as_mut().unwrap();
+    ui.add_enabled_ui(can_edit, |ui| {
+        for (i, label) in ["Left", "Top", "Width", "Height"].into_iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(label);
+                let mut pt = f64::from(draft.geometry[i]) * 72. / 2540.;
+                if ui.add(egui::DragValue::new(&mut pt).speed(0.5).max_decimals(2).suffix(" pt")
+                    .range(if i < 2 { -28346.0..=28346.0 } else { 0.03..=28346.0 })).changed() {
+                    draft.geometry[i] = (pt * 2540. / 72.).round() as i32;
+                }
+            });
+        }
+        if let Some(property) = child.text_property {
+            ui.label(match property { TextProperty::Caption => "Caption", TextProperty::Value => "Value" });
+            ui.add(egui::TextEdit::singleline(&mut draft.text).char_limit(1024));
+        }
+        let mut edits = Vec::new();
+        if draft.geometry != original {
+            edits.push(NestedEdit::Geometry(GeometryEdit { index, position: [draft.geometry[0], draft.geometry[1]], size: [draft.geometry[2], draft.geometry[3]] }));
+        }
+        if let Some(property) = child.text_property.filter(|_| draft.text != original_text) {
+            edits.push(NestedEdit::Text { index, property, value: draft.text.clone() });
+        }
+        if ui.add_enabled(!edits.is_empty() && valid_geometry([draft.geometry[0], draft.geometry[1]], [draft.geometry[2], draft.geometry[3]]), egui::Button::new(t("Apply child properties", "Применить свойства элемента"))).clicked() {
+            action = Some(WorkAction::Nested(target, edits));
+        }
+        if ui.button(t("Reset child draft", "Сбросить свойства элемента")).clicked() {
+            draft.geometry = original;
+            draft.text = original_text.to_owned();
+        }
+        ui.checkbox(&mut state.confirm_remove, t("References reviewed", "Ссылки проверены"));
+        if ui.add_enabled(state.confirm_remove && !pending, egui::Button::new(t("Remove child", "Удалить элемент"))).clicked() {
+            action = Some(WorkAction::Nested(target, vec![NestedEdit::Structure(StructureEdit::Remove { index })]));
+        }
+    });
+    action
 }
 
 pub struct Designer {
@@ -469,6 +626,7 @@ pub struct Designer {
     code: crate::code_editor::CodeEditor,
     workspace_mode: bool,
     ready: Option<Arc<LayoutSession>>,
+    nested: NestedPanel,
 }
 impl Default for Designer {
     fn default() -> Self {
@@ -509,6 +667,7 @@ impl Default for Designer {
             code: Default::default(),
             workspace_mode: false,
             ready: None,
+            nested: NestedPanel::default(),
         }
     }
 }
@@ -550,6 +709,7 @@ impl Designer {
                             self.new_blank = false;
                             self.placing = false;
                             self.notice = m.notice;
+                            self.nested = NestedPanel::default();
                             self.selected = None;
                             self.text_draft = None;
                             self.style_draft = None;
@@ -585,6 +745,9 @@ impl Designer {
                                 self.ready = Some(result.session.clone());
                             }
                             self.session = Some(result.session);
+                            self.nested.draft = None;
+                            self.nested.selected = None;
+                            self.nested.confirm_remove = false;
                             self.code.load(self.session.as_deref());
                             self.saved = result.saved;
                             self.unsaved = !result.saved;
@@ -609,6 +772,7 @@ impl Designer {
         }
         let draft_dirty = self.session.as_ref().is_some_and(|s| {
             text_changed(s, &self.text_draft) || style_changed(s, &self.style_draft)
+                || self.selected.is_some_and(|root| self.nested.pending(s, root).is_some())
         });
         let dirty = self.code.dirty()
             || self.unsaved
@@ -1006,6 +1170,7 @@ impl Designer {
                             let offset = (pos - body.min) / factor;
                             if let Some(edit) = next_control(
                                 m,
+                                self.session.as_deref(),
                                 self.toolbox_kind,
                                 [offset.x.round() as i32, offset.y.round() as i32],
                             ) {
@@ -1098,9 +1263,10 @@ impl Designer {
                             }
                         }
                         if let Some(container) = container {
-                            paint_container(&painter, cr, container, factor, 0);
+                            let page = if self.selected == Some(i) && self.nested.root_name == c.name { self.nested.page } else { 0 };
+                            paint_container(&painter, cr, container, factor, 0, page);
                             if self.selected == Some(i) {
-                                painter.rect_stroke(cr, 2., egui::Stroke::new(2., Color32::from_rgb(25, 92, 198)), egui::StrokeKind::Inside);
+                                painter.rect_stroke(cr, 2., egui::Stroke::new(2_f32, Color32::from_rgb(25, 92, 198)), egui::StrokeKind::Inside);
                             }
                             continue;
                         }
@@ -1158,7 +1324,7 @@ impl Designer {
                                         egui::vec2(w, (18. * scale).max(10.)),
                                     );
                                     p.rect_filled(tab, 2., if index == 0 { Color32::WHITE } else { Color32::LIGHT_GRAY });
-                                    p.rect_stroke(tab, 2., egui::Stroke::new(1., Color32::GRAY), egui::StrokeKind::Inside);
+                                    p.rect_stroke(tab, 2., egui::Stroke::new(1_f32, Color32::GRAY), egui::StrokeKind::Inside);
                                     p.text(tab.center(), egui::Align2::CENTER_CENTER, label, font, Color32::DARK_GRAY);
                                     x += w;
                                     if x >= cr.right() { break; }
@@ -1233,7 +1399,7 @@ impl Designer {
                                 cr.left_center() + egui::vec2(4. + indicator_size / 2., 0.),
                                 egui::Vec2::splat(indicator_size),
                             );
-                            let stroke = egui::Stroke::new(1., fg);
+                            let stroke = egui::Stroke::new(1_f32, fg);
                             if c.kind() == "CheckBox" {
                                 p.rect_filled(rect, 1., Color32::WHITE);
                                 p.rect_stroke(rect, 1., stroke, egui::StrokeKind::Inside);
@@ -1284,7 +1450,7 @@ impl Designer {
                                     center + egui::vec2(0., 2.),
                                     center + egui::vec2(4., -2.),
                                 ],
-                                egui::Stroke::new(1.2, Color32::DARK_GRAY),
+                                egui::Stroke::new(1.2_f32, Color32::DARK_GRAY),
                             ));
                         }
                     }
@@ -1299,18 +1465,9 @@ impl Designer {
             handle.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
             ui.vertical(|ui| {
                 ui.set_width(inspector_width);
-                if let Some(data) = self.selected.and_then(|i| self.session.as_ref()?.container(i)) {
-                    ui.strong(t("Native container (read-only)", "Нативный контейнер (только чтение)"));
-                    ui.label(format!("{} × {} {}", data.size[0], data.size[1], "HIMETRIC"));
-                    if let Some(caption) = &data.caption { ui.label(caption); }
-                    if !data.page_labels.is_empty() {
-                        ui.label(format!("{}: {}", t("Pages", "Страницы"), data.page_labels.join(", ")));
-                    }
-                    ui.collapsing(t("Child controls", "Дочерние элементы"), |ui| {
-                        for child in &data.children {
-                            ui.label(format!("{} · {}", child.control.name, child.control.kind()));
-                        }
-                    });
+                if let (Some(index), Some(session)) = (self.selected, self.session.as_deref())
+                    && let Some(action) = nested_panel(ui, lang, session, index, &mut self.nested, &mut self.toolbox_kind, !saving && requested.is_none()) {
+                    requested = Some(action);
                 }
 
                 let can_save_text = !saving && requested.is_none();
@@ -1554,6 +1711,7 @@ impl Designer {
                 self.history = History::default();
                 self.drag = None;
                 self.selected = None;
+                self.nested = NestedPanel::default();
                 self.group.clear();
                 self.text_draft = None;
                 self.style_draft = None;
@@ -1629,7 +1787,7 @@ impl Designer {
                             for kind in ToolboxControl::ALL { ui.selectable_value(&mut self.toolbox_kind,kind,kind.name()); }
                         });
                         if ui.add_enabled(allow,egui::Button::new(t("Add control","Добавить элемент"))).clicked() {
-                            action = next_control(m, self.toolbox_kind, [200, 200]);
+                            action = next_control(m, Some(s), self.toolbox_kind, [200, 200]);
                         }
                         if ui.add_enabled(allow,egui::Button::new(if self.placing {t("Cancel placement","Отменить размещение")} else {t("Place on canvas","Разместить на форме")})).clicked(){self.placing = !self.placing;}
                     });
@@ -1735,6 +1893,11 @@ impl Designer {
                 .clone()
                 .filter(|_| style_changed(&source, &self.style_draft));
             let code = self.code.dirty().then(|| self.code.draft.clone());
+            let nested = if matches!(&action, WorkAction::Nested(..)) {
+                None
+            } else {
+                self.selected.and_then(|root| self.nested.pending(&source, root))
+            };
             let mut selected = self
                 .selected
                 .and_then(|i| m.controls.get(i).map(|c| c.name.clone()));
@@ -1768,13 +1931,25 @@ impl Designer {
                     if let Some(code) = code {
                         current = Arc::new(current.stage_code(&code).map_err(|e| e.to_string())?);
                     }
-                    if let WorkAction::Structure(edit) = action {
-                        selected = match &edit {
-                            StructureEdit::Add { name, .. } => Some(name.clone()),
-                            StructureEdit::Remove { .. } => None,
-                        };
-                        current =
-                            Arc::new(current.stage_structure(&edit).map_err(|e| e.to_string())?);
+                    if let Some((target, edits)) = nested {
+                        for edit in edits {
+                            current = Arc::new(current.stage_nested(target, &edit).map_err(|e| e.to_string())?);
+                        }
+                    }
+                    match action {
+                        WorkAction::Structure(edit) => {
+                            selected = match &edit {
+                                StructureEdit::Add { name, .. } => Some(name.clone()),
+                                StructureEdit::Remove { .. } => None,
+                            };
+                            current = Arc::new(current.stage_structure(&edit).map_err(|e| e.to_string())?);
+                        }
+                        WorkAction::Nested(target, edits) => {
+                            for edit in edits {
+                                current = Arc::new(current.stage_nested(target, &edit).map_err(|e| e.to_string())?);
+                            }
+                        }
+                        _ => {}
                     }
                     if saved {
                         current.write_new(&output).map_err(|e| e.to_string())?;
@@ -1912,6 +2087,35 @@ mod tests {
         assert!(scale < 1.);
         assert!(600. * scale + 26. <= canvas_height(screen.y));
         assert_eq!(fit_zoom([100_000, 100_000], screen, 320.), 0.25);
+    }
+
+    #[test]
+    fn nested_inspector_tracks_page_drafts_and_renders_in_both_languages() {
+        let session = LayoutSession::blank("Demo", "Demo", [6000, 4000], false, 1251).unwrap()
+            .stage_structure(&StructureEdit::Add {
+                kind: ToolboxControl::MultiPage, name: "MultiPage1".into(), position: [100, 100], size: [3200, 2400],
+            }).unwrap()
+            .stage_nested(ContainerTarget { root: 0, page: Some(1) }, &NestedEdit::Structure(StructureEdit::Add {
+                kind: ToolboxControl::Label, name: "Label1".into(), position: [100, 100], size: [1000, 400],
+            })).unwrap();
+        let mut editor = Designer::for_workspace(Arc::new(session));
+        editor.selected = Some(0);
+        editor.nested = NestedPanel {
+            root_name: "MultiPage1".into(), page: 1, selected: Some(0),
+            draft: Some(NestedDraft { index: 0, geometry: [100, 100, 1000, 400], text: "Changed".into() }),
+            confirm_remove: false,
+        };
+        let (target, edits) = editor.nested.pending(editor.session.as_deref().unwrap(), 0).unwrap();
+        assert_eq!(target.page, Some(1));
+        assert_eq!(edits.len(), 1);
+        assert!(matches!(edits[0], NestedEdit::Text { .. }));
+        let ctx = egui::Context::default();
+        for lang in [Language::Russian, Language::English] {
+            let frame = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| editor.ui(ui, lang));
+            });
+            assert!(!frame.shapes.is_empty());
+        }
     }
 
     #[test]

@@ -2650,6 +2650,49 @@ fn toolbox_frame_and_multipage_persist_empty_container_resources() {
 }
 
 #[test]
+fn toolbox_nested_leaf_edits_are_isolated_and_survive_reopening() {
+    use vba_core::{
+        form_preview::{GeometryEdit, StructureEdit, TextProperty, ToolboxControl},
+        vbeform::{ContainerTarget, LayoutSession, NestedEdit},
+    };
+    let temp = Temp::new();
+    let mut session = LayoutSession::blank("UserForm1", "Containers", [6000, 4000], false, 1251).unwrap();
+    let add = |kind, name: &str| StructureEdit::Add {
+        kind, name: name.into(), position: [200, 200], size: [3200, 2400],
+    };
+    session = session.stage_structure(&add(ToolboxControl::Frame, "Frame1")).unwrap()
+        .stage_structure(&add(ToolboxControl::MultiPage, "MultiPage1")).unwrap();
+    let frame = ContainerTarget { root: 0, page: None };
+    let page1 = ContainerTarget { root: 1, page: Some(0) };
+    let page2 = ContainerTarget { root: 1, page: Some(1) };
+    let label = NestedEdit::Structure(add(ToolboxControl::Label, "Label1"));
+    let button = NestedEdit::Structure(add(ToolboxControl::CommandButton, "CommandButton1"));
+    session = session.stage_nested(frame, &label).unwrap().stage_nested(page2, &button).unwrap();
+    assert!(session.structure_supported());
+    assert!(session.stage_nested(page1, &label).is_err());
+    assert!(session.stage_structure(&add(ToolboxControl::Label, "Label1")).is_err());
+    assert!(session.stage_nested(page1, &NestedEdit::Structure(add(ToolboxControl::Frame, "Frame2"))).is_err());
+    assert!(session.stage_nested(ContainerTarget { root: 1, page: Some(8) }, &button).is_err());
+    let session = session.stage_nested(frame, &NestedEdit::Geometry(GeometryEdit { index: 0, position: [100, 300], size: [800, 400] })).unwrap()
+        .stage_nested(frame, &NestedEdit::Text { index: 0, property: TextProperty::Caption, value: "Профиль".into() }).unwrap()
+        .stage_structure(&add(ToolboxControl::Label, "Label2")).unwrap();
+    assert_eq!(session.nested_surface(frame).unwrap().children[0].control.caption.as_deref(), Some("Профиль"));
+    assert_eq!(session.nested_surface(frame).unwrap().children[0].control.position, Some([100, 300]));
+    assert!(session.nested_surface(page1).unwrap().children.is_empty());
+    assert_eq!(session.nested_surface(page2).unwrap().children[0].control.name, "CommandButton1");
+    let out = temp.0.join("nested");
+    session.write_new(&out).unwrap();
+    let reopened = LayoutSession::from_pair(&out.join("UserForm1.frm"), &out.join("UserForm1.frx"), 1251).unwrap();
+    assert_eq!(reopened.nested_surface(frame), session.nested_surface(frame));
+    assert_eq!(reopened.nested_surface(page2), session.nested_surface(page2));
+    assert!(reopened.structure_supported());
+    let deleted = reopened.stage_nested(page2, &NestedEdit::Structure(StructureEdit::Remove { index: 0 })).unwrap();
+    assert!(deleted.nested_surface(page2).unwrap().children.is_empty());
+    assert_eq!(deleted.nested_surface(frame), reopened.nested_surface(frame));
+    assert_eq!(deleted.code_body().unwrap(), reopened.code_body().unwrap());
+}
+
+#[test]
 fn staged_form_code_preserves_attributes_resources_and_original() {
     use vba_core::vbeform::LayoutSession;
     let temp = Temp::new();
@@ -3006,7 +3049,7 @@ fn workspace_form_sessions_stage_multiple_forms_and_code_atomically() {
     use vba_core::{
         form_preview::{StructureEdit, TextProperty, ToolboxControl},
         manifest::{Workspace, WorkspaceEdit},
-        vbeform::LayoutSession,
+        vbeform::{ContainerTarget, LayoutSession, NestedEdit},
     };
     let temp = Temp::new();
     let input = temp.0.join("original.swp");
@@ -3077,6 +3120,18 @@ fn workspace_form_sessions_stage_multiple_forms_and_code_atomically() {
             size: [3200, 2400],
         })
         .unwrap()
+        .stage_nested(ContainerTarget { root: 1, page: None }, &NestedEdit::Structure(StructureEdit::Add {
+            kind: ToolboxControl::Label, name: "Label1".into(), position: [100, 100], size: [800, 350],
+        }))
+        .unwrap()
+        .stage_nested(ContainerTarget { root: 2, page: Some(1) }, &NestedEdit::Structure(StructureEdit::Add {
+            kind: ToolboxControl::TextBox, name: "TextBox1".into(), position: [200, 200], size: [1200, 400],
+        }))
+        .unwrap()
+        .stage_nested(ContainerTarget { root: 2, page: Some(1) }, &NestedEdit::Text {
+            index: 0, property: TextProperty::Value, value: "10.00".into(),
+        })
+        .unwrap()
         .stage_code(draft)
         .unwrap();
     let other = BTreeMap::from([(
@@ -3116,6 +3171,13 @@ fn workspace_form_sessions_stage_multiple_forms_and_code_atomically() {
             .page_labels,
         ["Page1", "Page2"]
     );
+    let target = ContainerTarget { root: 2, page: Some(1) };
+    assert_eq!(staged.edit_form(first, None).unwrap().nested_surface(target), form.nested_surface(target));
+    let edited = staged.edit_form(first, None).unwrap().stage_nested(target, &NestedEdit::Text {
+        index: 0, property: TextProperty::Value, value: "12.50".into(),
+    }).unwrap();
+    let staged = staged.stage_form(first, &edited, &empty).unwrap();
+    assert_eq!(staged.edit_form(first, None).unwrap().nested_surface(target), edited.nested_surface(target));
     assert_eq!(staged.components()[first].body, draft);
     assert!(staged.components()[module].body.contains("' updated"));
     let second_form = staged

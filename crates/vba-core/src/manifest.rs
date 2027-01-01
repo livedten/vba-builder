@@ -658,7 +658,7 @@ impl Workspace {
         let bytes = vbeform::apply_container_additions(bytes, &additions)?;
         let next = Self::from_bytes(bytes, true)?;
         let verified = next.edit_form(index, None)?;
-        if verified.preview() != session.preview() || verified.code_body()? != body {
+        if !verified.same_layout(session) || verified.code_body()? != body {
             return Err(Error::format("staged project form verification failed"));
         }
         Ok(next)
