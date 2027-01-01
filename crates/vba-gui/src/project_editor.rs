@@ -55,6 +55,7 @@ enum JobResult {
 #[derive(Default)]
 pub struct ProjectEditor {
     new_project_requested: bool,
+    file_panel: bool,
     structure_requested: bool,
     properties_open: bool,
     ai_sidebar: bool,
@@ -186,6 +187,7 @@ impl ProjectEditor {
                     match result {
                         Ok(JobResult::Open(work)) => {
                             self.explorer_filter.clear();
+                            self.file_panel = false;
                             self.reference_remove.clear();
                             self.confirm_reference_remove = false;
                             self.baseline = Some(work.clone());
@@ -319,181 +321,379 @@ impl ProjectEditor {
             }
             return;
         }
-        ui.heading(t("Project workspace", "Рабочая область проекта"));
-        ui.label(t(
-            "Standalone VBA / SWP · original remains unchanged · no execution",
-            "Автономный VBA / SWP · оригинал неизменен · без выполнения",
-        ));
-        ui.add_enabled_ui(!busy, |ui| {
-            let mut picked_project = false;
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.input)
-                        .hint_text(t("Original project", "Исходный проект"))
-                        .desired_width((ui.available_width() - 100.).max(60.)),
-                );
-                if ui.button(t("Browse…", "Обзор…")).clicked()
-                    && let Some(p) = rfd::FileDialog::new().pick_file()
-                {
-                    self.input = p.to_string_lossy().into_owned();
-                    picked_project = true;
-                }
-            });
-            let unsaved = !self.drafts.is_empty() || self.work.as_ref().is_some_and(|w| w.staged());
-            if unsaved {
-                ui.checkbox(
-                    &mut self.confirm_discard,
-                    t(
-                        "Discard drafts when opening another project",
-                        "Отбросить черновики при открытии другого проекта",
-                    ),
-                );
-            }
-            if (ui
-                .add_enabled(
-                    !self.input.trim().is_empty() && (!unsaved || self.confirm_discard),
-                    egui::Button::new(t("Open project", "Открыть проект")),
-                )
-                .clicked() || picked_project)
-                && !self.input.trim().is_empty() && (!unsaved || self.confirm_discard)
-            {
-                let path = PathBuf::from(&self.input);
-                self.start(move || {
-                    Workspace::open(&path)
-                        .map(|w| JobResult::Open(Arc::new(w)))
-                        .map_err(|e| e.to_string())
+        let show_file = self.work.is_none();
+        if self.new_project_requested && !show_file { self.file_panel = true; }
+        if show_file {
+            ui.add_enabled_ui(!busy, |ui| {
+                let mut picked_project = false;
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.input)
+                            .hint_text(t("Original project", "Исходный проект"))
+                            .desired_width((ui.available_width() - 100.).max(60.)),
+                    );
+                    if ui.button(t("Browse…", "Обзор…")).clicked()
+                        && let Some(p) = rfd::FileDialog::new().pick_file()
+                    {
+                        self.input = p.to_string_lossy().into_owned();
+                        picked_project = true;
+                    }
                 });
-            }
-            if self.worker.is_some() { return; }
-            egui::CollapsingHeader::new(t("Open source tree", "Открыть дерево исходников")).show(
-                ui,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.source_dir)
-                                .hint_text(t(
-                                    "Directory with vba-project.toml",
-                                    "Папка с vba-project.toml",
-                                ))
-                                .desired_width((ui.available_width() - 100.).max(60.)),
-                        );
-                        if ui.button(t("Browse…", "Обзор…")).clicked()
-                            && let Some(p) = rfd::FileDialog::new().pick_folder()
+                let unsaved = !self.drafts.is_empty() || self.work.as_ref().is_some_and(|w| w.staged());
+                if unsaved {
+                    ui.checkbox(
+                        &mut self.confirm_discard,
+                        t(
+                            "Discard drafts when opening another project",
+                            "Отбросить черновики при открытии другого проекта",
+                        ),
+                    );
+                }
+                if (ui
+                    .add_enabled(
+                        !self.input.trim().is_empty() && (!unsaved || self.confirm_discard),
+                        egui::Button::new(t("Open project", "Открыть проект")),
+                    )
+                    .clicked() || picked_project)
+                    && !self.input.trim().is_empty() && (!unsaved || self.confirm_discard)
+                {
+                    let path = PathBuf::from(&self.input);
+                    self.start(move || {
+                        Workspace::open(&path)
+                            .map(|w| JobResult::Open(Arc::new(w)))
+                            .map_err(|e| e.to_string())
+                    });
+                }
+                if self.worker.is_some() { return; }
+                egui::CollapsingHeader::new(t("Open source tree", "Открыть дерево исходников")).show(
+                    ui,
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.source_dir)
+                                    .hint_text(t(
+                                        "Directory with vba-project.toml",
+                                        "Папка с vba-project.toml",
+                                    ))
+                                    .desired_width((ui.available_width() - 100.).max(60.)),
+                            );
+                            if ui.button(t("Browse…", "Обзор…")).clicked()
+                                && let Some(p) = rfd::FileDialog::new().pick_folder()
+                            {
+                                self.source_dir = p.to_string_lossy().into_owned();
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.source_template)
+                                    .hint_text(t(
+                                        "Exact template (optional if bundled)",
+                                        "Точный шаблон (необязательно, если вложен)",
+                                    ))
+                                    .desired_width((ui.available_width() - 100.).max(60.)),
+                            );
+                            if ui.button(t("Browse…", "Обзор…")).clicked()
+                                && let Some(p) = rfd::FileDialog::new().pick_file()
+                            {
+                                self.source_template = p.to_string_lossy().into_owned();
+                            }
+                        });
+                        if ui
+                            .add_enabled(
+                                !self.source_dir.trim().is_empty()
+                                    && (!unsaved || self.confirm_discard),
+                                egui::Button::new(t(
+                                    "Open sources in memory",
+                                    "Открыть исходники в памяти",
+                                )),
+                            )
+                            .clicked()
                         {
-                            self.source_dir = p.to_string_lossy().into_owned();
+                            let folder = PathBuf::from(&self.source_dir);
+                            let template = (!self.source_template.trim().is_empty())
+                                .then(|| PathBuf::from(&self.source_template));
+                            self.start(move || {
+                                Workspace::open_sources(&folder, template.as_deref())
+                                    .map(|w| JobResult::Open(Arc::new(w)))
+                                    .map_err(|e| e.to_string())
+                            });
+                        }
+                        ui.label(t(
+                            "Uses the manifest and matching SHA-256; no files are created.",
+                            "Манифест и совпадение SHA-256 обязательны; файлы не создаются.",
+                        ));
+                    },
+                );
+                egui::CollapsingHeader::new(t("Local session", "Локальная сессия")).show(ui, |ui| {
+                    ui.label(t("A session holds both project snapshots and code drafts. Keep it private; no encryption or automatic saving.", "Сессия содержит оба снимка проекта и черновики кода. Храните локально: без шифрования и автосохранения."));
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.session_path)
+                            .hint_text(t("Session file (.vbasession)", "Файл сессии (.vbasession)"))
+                            .desired_width((ui.available_width() - 105.).max(60.)));
+                        if ui.button(t("Open file…", "Выбрать…")).clicked()
+                            && let Some(path) = rfd::FileDialog::new().add_filter("VBA session", &["vbasession"]).pick_file()
+                        { self.session_path = path.to_string_lossy().into_owned(); }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add_enabled(!self.session_path.trim().is_empty() && (!unsaved || self.confirm_discard), egui::Button::new(t("Restore session", "Восстановить сессию"))).clicked() {
+                            let path = PathBuf::from(&self.session_path);
+                            self.start(move || session::open(&path).map(|s| JobResult::Restore(Box::new(s))).map_err(|e| e.to_string()));
+                        }
+                        if ui.add_enabled(self.work.is_some() && self.baseline.is_some(), egui::Button::new(t("Save new session…", "Сохранить новую сессию…"))).clicked()
+                            && let Some(path) = rfd::FileDialog::new().add_filter("VBA session", &["vbasession"]).set_file_name("project.vbasession").save_file()
+                            && let (Some(work), Some(baseline)) = (self.work.clone(), self.baseline.clone())
+                        {
+                            let state = SessionState { drafts: self.drafts.clone(), tabs: self.tabs.clone(), selected: self.selected, full: self.full, bundle_template: self.bundle_template };
+                            self.session_path = path.to_string_lossy().into_owned();
+                            let message = t("Session saved to a new local file.", "Сессия сохранена в новый локальный файл.").to_owned();
+                            self.start(move || session::save(&path, &work, &baseline, &state).map(|()| JobResult::Saved(message)).map_err(|e| e.to_string()));
                         }
                     });
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.source_template)
-                                .hint_text(t(
-                                    "Exact template (optional if bundled)",
-                                    "Точный шаблон (необязательно, если вложен)",
-                                ))
-                                .desired_width((ui.available_width() - 100.).max(60.)),
+                });
+                let requested = std::mem::take(&mut self.new_project_requested);
+                egui::CollapsingHeader::new(t("New project", "Новый проект"))
+                    .open(requested.then_some(true))
+                    .default_open(self.work.is_none()).show(ui, |ui| {
+                    if self.new_name.is_empty() {
+                        self.new_name = "NewProject".into();
+                    }
+                    if self.new_cp.is_empty() {
+                        self.new_cp = "1251".into();
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(t("Project name", "Имя проекта"));
+                        ui.add(egui::TextEdit::singleline(&mut self.new_name).desired_width(140.));
+                        ui.label(t("Code page", "Кодовая страница"));
+                        ui.add(egui::TextEdit::singleline(&mut self.new_cp).desired_width(55.));
+                        ui.checkbox(
+                            &mut self.raw_project,
+                            t("Raw BIN instead of SWP", "BIN вместо SWP"),
                         );
-                        if ui.button(t("Browse…", "Обзор…")).clicked()
-                            && let Some(p) = rfd::FileDialog::new().pick_file()
-                        {
-                            self.source_template = p.to_string_lossy().into_owned();
-                        }
                     });
                     if ui
                         .add_enabled(
-                            !self.source_dir.trim().is_empty()
-                                && (!unsaved || self.confirm_discard),
-                            egui::Button::new(t(
-                                "Open sources in memory",
-                                "Открыть исходники в памяти",
-                            )),
+                            !unsaved || self.confirm_discard,
+                            egui::Button::new(t("Create in memory", "Создать в памяти")),
                         )
                         .clicked()
                     {
-                        let folder = PathBuf::from(&self.source_dir);
-                        let template = (!self.source_template.trim().is_empty())
-                            .then(|| PathBuf::from(&self.source_template));
+                        let name = self.new_name.clone();
+                        let cp = self.new_cp.parse::<u16>();
+                        let swp = !self.raw_project;
                         self.start(move || {
-                            Workspace::open_sources(&folder, template.as_deref())
+                            let cp = cp.map_err(|e| e.to_string())?;
+                            let id = random_guid()?;
+                            Workspace::blank(&name, &id, cp, swp)
                                 .map(|w| JobResult::Open(Arc::new(w)))
                                 .map_err(|e| e.to_string())
                         });
                     }
                     ui.label(t(
-                        "Uses the manifest and matching SHA-256; no files are created.",
-                        "Манифест и совпадение SHA-256 обязательны; файлы не создаются.",
+                        "New project starts with one standard module, no references.",
+                        "Новый проект содержит один стандартный модуль, без ссылок.",
                     ));
-                },
-            );
-            egui::CollapsingHeader::new(t("Local session", "Локальная сессия")).show(ui, |ui| {
-                ui.label(t("A session holds both project snapshots and code drafts. Keep it private; no encryption or automatic saving.", "Сессия содержит оба снимка проекта и черновики кода. Храните локально: без шифрования и автосохранения."));
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.session_path)
-                        .hint_text(t("Session file (.vbasession)", "Файл сессии (.vbasession)"))
-                        .desired_width((ui.available_width() - 105.).max(60.)));
-                    if ui.button(t("Open file…", "Выбрать…")).clicked()
-                        && let Some(path) = rfd::FileDialog::new().add_filter("VBA session", &["vbasession"]).pick_file()
-                    { self.session_path = path.to_string_lossy().into_owned(); }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(!self.session_path.trim().is_empty() && (!unsaved || self.confirm_discard), egui::Button::new(t("Restore session", "Восстановить сессию"))).clicked() {
-                        let path = PathBuf::from(&self.session_path);
-                        self.start(move || session::open(&path).map(|s| JobResult::Restore(Box::new(s))).map_err(|e| e.to_string()));
-                    }
-                    if ui.add_enabled(self.work.is_some() && self.baseline.is_some(), egui::Button::new(t("Save new session…", "Сохранить новую сессию…"))).clicked()
-                        && let Some(path) = rfd::FileDialog::new().add_filter("VBA session", &["vbasession"]).set_file_name("project.vbasession").save_file()
-                        && let (Some(work), Some(baseline)) = (self.work.clone(), self.baseline.clone())
-                    {
-                        let state = SessionState { drafts: self.drafts.clone(), tabs: self.tabs.clone(), selected: self.selected, full: self.full, bundle_template: self.bundle_template };
-                        self.session_path = path.to_string_lossy().into_owned();
-                        let message = t("Session saved to a new local file.", "Сессия сохранена в новый локальный файл.").to_owned();
-                        self.start(move || session::save(&path, &work, &baseline, &state).map(|()| JobResult::Saved(message)).map_err(|e| e.to_string()));
-                    }
                 });
             });
-            let requested = std::mem::take(&mut self.new_project_requested);
-            egui::CollapsingHeader::new(t("New project", "Новый проект"))
-                .open(requested.then_some(true))
-                .default_open(self.work.is_none()).show(ui, |ui| {
-                if self.new_name.is_empty() {
-                    self.new_name = "NewProject".into();
-                }
-                if self.new_cp.is_empty() {
-                    self.new_cp = "1251".into();
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(t("Project name", "Имя проекта"));
-                    ui.add(egui::TextEdit::singleline(&mut self.new_name).desired_width(140.));
-                    ui.label(t("Code page", "Кодовая страница"));
-                    ui.add(egui::TextEdit::singleline(&mut self.new_cp).desired_width(55.));
-                    ui.checkbox(
-                        &mut self.raw_project,
-                        t("Raw BIN instead of SWP", "BIN вместо SWP"),
-                    );
+    
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.menu_button(t("File", "Файл"), |ui| {
+                    if ui.button(t("Open project…", "Открыть проект…")).clicked() {
+                        self.file_panel = true;
+                        ui.close_menu();
+                    }
+                    if ui.button(t("New project…", "Новый проект…")).clicked() {
+                        self.new_project_requested = true;
+                        ui.close_menu();
+                    }
                 });
-                if ui
-                    .add_enabled(
-                        !unsaved || self.confirm_discard,
-                        egui::Button::new(t("Create in memory", "Создать в памяти")),
-                    )
-                    .clicked()
-                {
-                    let name = self.new_name.clone();
-                    let cp = self.new_cp.parse::<u16>();
-                    let swp = !self.raw_project;
-                    self.start(move || {
-                        let cp = cp.map_err(|e| e.to_string())?;
-                        let id = random_guid()?;
-                        Workspace::blank(&name, &id, cp, swp)
-                            .map(|w| JobResult::Open(Arc::new(w)))
-                            .map_err(|e| e.to_string())
+                ui.menu_button(t("View", "Вид"), |ui| {
+                    ui.checkbox(&mut self.ai_sidebar, t("AI assistant", "ИИ-ассистент"));
+                    ui.checkbox(&mut self.properties_open, t("Properties", "Свойства"));
+                });
+                ui.label(t("Project workspace", "Рабочая область проекта"));
+            });
+            if self.file_panel {
+                egui::Window::new(t("Project files", "Файлы проекта"))
+                    .collapsible(false)
+                    .show(ui.ctx(), |ui| {
+                        if ui.button(t("Close", "Закрыть")).clicked() {
+                            self.file_panel = false;
+                        }
+                        ui.add_enabled_ui(!busy, |ui| {
+                            let mut picked_project = false;
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.input)
+                                        .hint_text(t("Original project", "Исходный проект"))
+                                        .desired_width((ui.available_width() - 100.).max(60.)),
+                                );
+                                if ui.button(t("Browse…", "Обзор…")).clicked()
+                                    && let Some(p) = rfd::FileDialog::new().pick_file()
+                                {
+                                    self.input = p.to_string_lossy().into_owned();
+                                    picked_project = true;
+                                }
+                            });
+                            let unsaved = !self.drafts.is_empty() || self.work.as_ref().is_some_and(|w| w.staged());
+                            if unsaved {
+                                ui.checkbox(
+                                    &mut self.confirm_discard,
+                                    t(
+                                        "Discard drafts when opening another project",
+                                        "Отбросить черновики при открытии другого проекта",
+                                    ),
+                                );
+                            }
+                            if (ui
+                                .add_enabled(
+                                    !self.input.trim().is_empty() && (!unsaved || self.confirm_discard),
+                                    egui::Button::new(t("Open project", "Открыть проект")),
+                                )
+                                .clicked() || picked_project)
+                                && !self.input.trim().is_empty() && (!unsaved || self.confirm_discard)
+                            {
+                                let path = PathBuf::from(&self.input);
+                                self.start(move || {
+                                    Workspace::open(&path)
+                                        .map(|w| JobResult::Open(Arc::new(w)))
+                                        .map_err(|e| e.to_string())
+                                });
+                            }
+                            if self.worker.is_some() { return; }
+                            egui::CollapsingHeader::new(t("Open source tree", "Открыть дерево исходников")).show(
+                                ui,
+                                |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.source_dir)
+                                                .hint_text(t(
+                                                    "Directory with vba-project.toml",
+                                                    "Папка с vba-project.toml",
+                                                ))
+                                                .desired_width((ui.available_width() - 100.).max(60.)),
+                                        );
+                                        if ui.button(t("Browse…", "Обзор…")).clicked()
+                                            && let Some(p) = rfd::FileDialog::new().pick_folder()
+                                        {
+                                            self.source_dir = p.to_string_lossy().into_owned();
+                                        }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.source_template)
+                                                .hint_text(t(
+                                                    "Exact template (optional if bundled)",
+                                                    "Точный шаблон (необязательно, если вложен)",
+                                                ))
+                                                .desired_width((ui.available_width() - 100.).max(60.)),
+                                        );
+                                        if ui.button(t("Browse…", "Обзор…")).clicked()
+                                            && let Some(p) = rfd::FileDialog::new().pick_file()
+                                        {
+                                            self.source_template = p.to_string_lossy().into_owned();
+                                        }
+                                    });
+                                    if ui
+                                        .add_enabled(
+                                            !self.source_dir.trim().is_empty()
+                                                && (!unsaved || self.confirm_discard),
+                                            egui::Button::new(t(
+                                                "Open sources in memory",
+                                                "Открыть исходники в памяти",
+                                            )),
+                                        )
+                                        .clicked()
+                                    {
+                                        let folder = PathBuf::from(&self.source_dir);
+                                        let template = (!self.source_template.trim().is_empty())
+                                            .then(|| PathBuf::from(&self.source_template));
+                                        self.start(move || {
+                                            Workspace::open_sources(&folder, template.as_deref())
+                                                .map(|w| JobResult::Open(Arc::new(w)))
+                                                .map_err(|e| e.to_string())
+                                        });
+                                    }
+                                    ui.label(t(
+                                        "Uses the manifest and matching SHA-256; no files are created.",
+                                        "Манифест и совпадение SHA-256 обязательны; файлы не создаются.",
+                                    ));
+                                },
+                            );
+                            egui::CollapsingHeader::new(t("Local session", "Локальная сессия")).show(ui, |ui| {
+                                ui.label(t("A session holds both project snapshots and code drafts. Keep it private; no encryption or automatic saving.", "Сессия содержит оба снимка проекта и черновики кода. Храните локально: без шифрования и автосохранения."));
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::TextEdit::singleline(&mut self.session_path)
+                                        .hint_text(t("Session file (.vbasession)", "Файл сессии (.vbasession)"))
+                                        .desired_width((ui.available_width() - 105.).max(60.)));
+                                    if ui.button(t("Open file…", "Выбрать…")).clicked()
+                                        && let Some(path) = rfd::FileDialog::new().add_filter("VBA session", &["vbasession"]).pick_file()
+                                    { self.session_path = path.to_string_lossy().into_owned(); }
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.add_enabled(!self.session_path.trim().is_empty() && (!unsaved || self.confirm_discard), egui::Button::new(t("Restore session", "Восстановить сессию"))).clicked() {
+                                        let path = PathBuf::from(&self.session_path);
+                                        self.start(move || session::open(&path).map(|s| JobResult::Restore(Box::new(s))).map_err(|e| e.to_string()));
+                                    }
+                                    if ui.add_enabled(self.work.is_some() && self.baseline.is_some(), egui::Button::new(t("Save new session…", "Сохранить новую сессию…"))).clicked()
+                                        && let Some(path) = rfd::FileDialog::new().add_filter("VBA session", &["vbasession"]).set_file_name("project.vbasession").save_file()
+                                        && let (Some(work), Some(baseline)) = (self.work.clone(), self.baseline.clone())
+                                    {
+                                        let state = SessionState { drafts: self.drafts.clone(), tabs: self.tabs.clone(), selected: self.selected, full: self.full, bundle_template: self.bundle_template };
+                                        self.session_path = path.to_string_lossy().into_owned();
+                                        let message = t("Session saved to a new local file.", "Сессия сохранена в новый локальный файл.").to_owned();
+                                        self.start(move || session::save(&path, &work, &baseline, &state).map(|()| JobResult::Saved(message)).map_err(|e| e.to_string()));
+                                    }
+                                });
+                            });
+                            let requested = std::mem::take(&mut self.new_project_requested);
+                            egui::CollapsingHeader::new(t("New project", "Новый проект"))
+                                .open(requested.then_some(true))
+                                .default_open(self.work.is_none()).show(ui, |ui| {
+                                if self.new_name.is_empty() {
+                                    self.new_name = "NewProject".into();
+                                }
+                                if self.new_cp.is_empty() {
+                                    self.new_cp = "1251".into();
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(t("Project name", "Имя проекта"));
+                                    ui.add(egui::TextEdit::singleline(&mut self.new_name).desired_width(140.));
+                                    ui.label(t("Code page", "Кодовая страница"));
+                                    ui.add(egui::TextEdit::singleline(&mut self.new_cp).desired_width(55.));
+                                    ui.checkbox(
+                                        &mut self.raw_project,
+                                        t("Raw BIN instead of SWP", "BIN вместо SWP"),
+                                    );
+                                });
+                                if ui
+                                    .add_enabled(
+                                        !unsaved || self.confirm_discard,
+                                        egui::Button::new(t("Create in memory", "Создать в памяти")),
+                                    )
+                                    .clicked()
+                                {
+                                    let name = self.new_name.clone();
+                                    let cp = self.new_cp.parse::<u16>();
+                                    let swp = !self.raw_project;
+                                    self.start(move || {
+                                        let cp = cp.map_err(|e| e.to_string())?;
+                                        let id = random_guid()?;
+                                        Workspace::blank(&name, &id, cp, swp)
+                                            .map(|w| JobResult::Open(Arc::new(w)))
+                                            .map_err(|e| e.to_string())
+                                    });
+                                }
+                                ui.label(t(
+                                    "New project starts with one standard module, no references.",
+                                    "Новый проект содержит один стандартный модуль, без ссылок.",
+                                ));
+                            });
+                        });
+                
                     });
-                }
-                ui.label(t(
-                    "New project starts with one standard module, no references.",
-                    "Новый проект содержит один стандартный модуль, без ссылок.",
-                ));
-            });
-        });
+            }
+        }
         if busy {
             ui.spinner();
         }
