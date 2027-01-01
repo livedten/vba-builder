@@ -1311,12 +1311,18 @@ pub(crate) fn structure_supported(f: &[u8], o: &[u8]) -> bool {
 }
 
 /// Verify the generated leaf header and supported, flat streamed controls.
-pub(crate) fn generated_leaf_ids(f: &[u8], o: &[u8], empty: &[u8], minimum: u32) -> Result<Vec<u32>> {
+pub(crate) fn generated_leaf_ids(
+    f: &[u8],
+    o: &[u8],
+    empty: &[u8],
+    minimum: u32,
+) -> Result<Vec<u32>> {
     let parsed = validated_structure(f, o)?;
     let template = validated_structure(empty, &[])?;
     let offset = parsed.max_id_offset.unwrap();
     let high = max_control_id(f, o)?;
-    if high < minimum || parsed.count_offset != template.count_offset
+    if high < minimum
+        || parsed.count_offset != template.count_offset
         || parsed.max_id_offset != template.max_id_offset
         || f[..offset] != empty[..offset]
         || f[offset + 4..parsed.count_offset] != empty[offset + 4..template.count_offset]
@@ -1324,7 +1330,11 @@ pub(crate) fn generated_leaf_ids(f: &[u8], o: &[u8], empty: &[u8], minimum: u32)
     {
         return Err(Error::format("unrecognized generated container leaf"));
     }
-    let ids = parsed.records.iter().map(|r| r.meta.id.unwrap()).collect::<Vec<_>>();
+    let ids = parsed
+        .records
+        .iter()
+        .map(|r| r.meta.id.unwrap())
+        .collect::<Vec<_>>();
     if ids.iter().any(|id| *id <= minimum) {
         return Err(Error::format("container child ID overlaps its parent"));
     }
@@ -1332,7 +1342,11 @@ pub(crate) fn generated_leaf_ids(f: &[u8], o: &[u8], empty: &[u8], minimum: u32)
 }
 
 pub(crate) fn structure_ids(f: &[u8], o: &[u8]) -> Result<Vec<u32>> {
-    Ok(validated_structure(f, o)?.records.iter().map(|r| r.meta.id.unwrap()).collect())
+    Ok(validated_structure(f, o)?
+        .records
+        .iter()
+        .map(|r| r.meta.id.unwrap())
+        .collect())
 }
 
 pub(crate) fn max_control_id(f: &[u8], o: &[u8]) -> Result<u32> {

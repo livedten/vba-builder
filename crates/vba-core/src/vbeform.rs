@@ -1098,7 +1098,11 @@ fn load_container(
                 .ok()
                 .map(Box::new)
             });
-            children.push(ContainerChild { control, container, text_property: properties.get(i).copied().flatten() });
+            children.push(ContainerChild {
+                control,
+                container,
+                text_property: properties.get(i).copied().flatten(),
+            });
         }
     }
     Ok(ContainerPreview {
@@ -1173,8 +1177,14 @@ fn supported_resources(
 ) -> Result<bool> {
     use crate::form_preview as fp;
     let high = fp::max_control_id(f, o)?;
-    let mut ids = fp::structure_ids(f, o)?.into_iter().collect::<BTreeSet<_>>();
-    let mut names = preview.controls.iter().map(|c| c.name.to_ascii_lowercase()).collect::<BTreeSet<_>>();
+    let mut ids = fp::structure_ids(f, o)?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    let mut names = preview
+        .controls
+        .iter()
+        .map(|c| c.name.to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
     let mut paths = BTreeSet::from([PathBuf::from("/"), PathBuf::from("/f"), PathBuf::from("/o")]);
     if c.entry("/\u{1}CompObj").is_ok() {
         paths.insert(PathBuf::from("/\u{1}CompObj"));
@@ -1197,12 +1207,18 @@ fn supported_resources(
                 return Ok(false);
             }
             for extra in [id + 1, id + 2, id + 3] {
-                if !ids.insert(extra) { return Ok(false); }
+                if !ids.insert(extra) {
+                    return Ok(false);
+                }
             }
             let mut leaves = Vec::new();
             for (page, child) in container.children.iter().enumerate() {
-                let Some(surface) = child.container.as_deref() else { return Ok(false); };
-                if !names.insert(child.control.name.to_ascii_lowercase()) { return Ok(false); }
+                let Some(surface) = child.container.as_deref() else {
+                    return Ok(false);
+                };
+                if !names.insert(child.control.name.to_ascii_lowercase()) {
+                    return Ok(false);
+                }
                 let page_id = id + 2 + page as u32;
                 leaves.push((root.join(parent_storage_name(page_id)), page_id, surface));
             }
@@ -1212,7 +1228,9 @@ fn supported_resources(
         // the verified leaf f/o streams may differ from the empty generated subtree.
         let generated = generated_parent(kind, id, &control.name, container.size)?;
         for (path, entry) in generated {
-            let leaf_stream = leaves.iter().any(|(leaf, _, _)| path == leaf.join("f") || path == leaf.join("o"));
+            let leaf_stream = leaves
+                .iter()
+                .any(|(leaf, _, _)| path == leaf.join("f") || path == leaf.join("o"));
             if leaf_stream {
                 let actual = c.entry(&path)?;
                 if !actual.is_stream() || actual.state_bits() != 0 {
@@ -1234,16 +1252,23 @@ fn supported_resources(
                 return Ok(false);
             }
             for child_id in fp::generated_leaf_ids(&lf, &lo, &empty, minimum)? {
-                if child_id > high || !ids.insert(child_id) { return Ok(false); }
+                if child_id > high || !ids.insert(child_id) {
+                    return Ok(false);
+                }
             }
             for child in &surface.children {
-                if child.container.is_some() || !names.insert(child.control.name.to_ascii_lowercase()) {
+                if child.container.is_some()
+                    || !names.insert(child.control.name.to_ascii_lowercase())
+                {
                     return Ok(false);
                 }
             }
         }
     }
-    Ok(c.walk().map(|e| e.path().to_path_buf()).collect::<BTreeSet<_>>() == paths)
+    Ok(c.walk()
+        .map(|e| e.path().to_path_buf())
+        .collect::<BTreeSet<_>>()
+        == paths)
 }
 
 fn container_previews(
@@ -1347,7 +1372,11 @@ pub struct ContainerTarget {
 pub enum NestedEdit {
     Structure(crate::form_preview::StructureEdit),
     Geometry(crate::form_preview::GeometryEdit),
-    Text { index: usize, property: crate::form_preview::TextProperty, value: String },
+    Text {
+        index: usize,
+        property: crate::form_preview::TextProperty,
+        value: String,
+    },
 }
 
 pub struct LayoutSession {
@@ -1580,7 +1609,8 @@ impl LayoutSession {
     }
 
     pub(crate) fn same_layout(&self, other: &Self) -> bool {
-        self.preview == other.preview && self.containers == other.containers
+        self.preview == other.preview
+            && self.containers == other.containers
             && self.tab_labels == other.tab_labels
     }
 
@@ -1588,7 +1618,9 @@ impl LayoutSession {
         let container = self.container(target.root)?;
         match target.page {
             None if container.page_labels.is_empty() => Some(container),
-            Some(page) if !container.page_labels.is_empty() => container.children.get(page)?.container.as_deref(),
+            Some(page) if !container.page_labels.is_empty() => {
+                container.children.get(page)?.container.as_deref()
+            }
             _ => None,
         }
     }
@@ -1596,11 +1628,22 @@ impl LayoutSession {
     /// Check the entire form namespace, including the displayed children of native containers.
     pub fn contains_control_name(&self, name: &str) -> bool {
         fn contains(surface: &ContainerPreview, name: &str) -> bool {
-            surface.children.iter().any(|child| child.control.name.eq_ignore_ascii_case(name)
-                || child.container.as_deref().is_some_and(|inner| contains(inner, name)))
+            surface.children.iter().any(|child| {
+                child.control.name.eq_ignore_ascii_case(name)
+                    || child
+                        .container
+                        .as_deref()
+                        .is_some_and(|inner| contains(inner, name))
+            })
         }
-        self.preview.controls.iter().any(|c| c.name.eq_ignore_ascii_case(name))
-            || self.containers.values().any(|surface| contains(surface, name))
+        self.preview
+            .controls
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case(name))
+            || self
+                .containers
+                .values()
+                .any(|surface| contains(surface, name))
     }
 
     /// Staged edits to a generated Frame or Page leaf. The root's global ID
@@ -1610,16 +1653,31 @@ impl LayoutSession {
         if !self.structural {
             return Err(Error::format("nested edits unavailable for this form"));
         }
-        let surface = self.nested_surface(target).ok_or_else(|| Error::format("invalid container target"))?;
-        let (frame, mut c) = pair(&decode(&self.frm, self.code_page)?, &self.frx, &self.filename)?;
+        let surface = self
+            .nested_surface(target)
+            .ok_or_else(|| Error::format("invalid container target"))?;
+        let (frame, mut c) = pair(
+            &decode(&self.frm, self.code_page)?,
+            &self.frx,
+            &self.filename,
+        )?;
         let mut f = read_stream(&mut c, Path::new("/f"))?;
         let o = read_stream(&mut c, Path::new("/o"))?;
-        let id = fp::parent_sites(&f, &o)?.into_iter().find_map(|(i, id)| (i == target.root).then_some(id))
+        let id = fp::parent_sites(&f, &o)?
+            .into_iter()
+            .find_map(|(i, id)| (i == target.root).then_some(id))
             .ok_or_else(|| Error::format("missing container site"))?;
         let mut path = Path::new("/").join(parent_storage_name(id));
         if let Some(page) = target.page {
-            let page_ids = fp::multipage_ids(&read_stream(&mut c, &path.join("x"))?, self.container(target.root).unwrap().page_labels.len())?;
-            path = path.join(parent_storage_name(*page_ids.get(page).ok_or_else(|| Error::format("invalid page index"))?));
+            let page_ids = fp::multipage_ids(
+                &read_stream(&mut c, &path.join("x"))?,
+                self.container(target.root).unwrap().page_labels.len(),
+            )?;
+            path = path.join(parent_storage_name(
+                *page_ids
+                    .get(page)
+                    .ok_or_else(|| Error::format("invalid page index"))?,
+            ));
         }
         let mut lf = read_stream(&mut c, &path.join("f"))?;
         let lo = read_stream(&mut c, &path.join("o"))?;
@@ -1628,15 +1686,30 @@ impl LayoutSession {
                 let name = match edit {
                     StructureEdit::Add { kind, name, .. } => {
                         if kind.is_parent() || self.contains_control_name(name) {
-                            return Err(Error::format("nested parent type or duplicate control name"));
+                            return Err(Error::format(
+                                "nested parent type or duplicate control name",
+                            ));
                         }
                         name
                     }
-                    StructureEdit::Remove { index } => &surface.children.get(*index)
-                        .ok_or_else(|| Error::format("unknown child index"))?.control.name,
+                    StructureEdit::Remove { index } => {
+                        &surface
+                            .children
+                            .get(*index)
+                            .ok_or_else(|| Error::format("unknown child index"))?
+                            .control
+                            .name
+                    }
                 };
-                if name.eq_ignore_ascii_case(&frame.name) || frame.code.to_ascii_lowercase().contains(&name.to_ascii_lowercase()) {
-                    return Err(Error::format("control name occurs in form code or equals form name"));
+                if name.eq_ignore_ascii_case(&frame.name)
+                    || frame
+                        .code
+                        .to_ascii_lowercase()
+                        .contains(&name.to_ascii_lowercase())
+                {
+                    return Err(Error::format(
+                        "control name occurs in form code or equals form name",
+                    ));
                 }
                 let adding = matches!(edit, StructureEdit::Add { .. });
                 if adding {
@@ -1651,18 +1724,39 @@ impl LayoutSession {
             }
             NestedEdit::Geometry(edit) => {
                 let (nf, no) = fp::edit_streams(&lf, &lo, std::slice::from_ref(edit))?;
-                let mut controls = surface.children.iter().map(|c| c.control.clone()).collect::<Vec<_>>();
-                let c = controls.get_mut(edit.index).ok_or_else(|| Error::format("unknown child index"))?;
+                let mut controls = surface
+                    .children
+                    .iter()
+                    .map(|c| c.control.clone())
+                    .collect::<Vec<_>>();
+                let c = controls
+                    .get_mut(edit.index)
+                    .ok_or_else(|| Error::format("unknown child index"))?;
                 c.position = Some(edit.position);
                 c.size = Some(edit.size);
                 (nf, no, controls)
             }
-            NestedEdit::Text { index, property, value } => fp::edit_text(&lf, &lo, *index, *property, value)?,
+            NestedEdit::Text {
+                index,
+                property,
+                value,
+            } => fp::edit_text(&lf, &lo, *index, *property, value)?,
         };
-        let changes = BTreeMap::from([(PathBuf::from("/f"), f), (path.join("f"), nf), (path.join("o"), no)]);
+        let changes = BTreeMap::from([
+            (PathBuf::from("/f"), f),
+            (path.join("f"), nf),
+            (path.join("o"), no),
+        ]);
         let stage = self.stage_pair(changes, &self.preview)?;
-        let after = stage.nested_surface(target).ok_or_else(|| Error::format("edited container missing"))?;
-        if after.children.iter().map(|c| &c.control).ne(expected.iter()) {
+        let after = stage
+            .nested_surface(target)
+            .ok_or_else(|| Error::format("edited container missing"))?;
+        if after
+            .children
+            .iter()
+            .map(|c| &c.control)
+            .ne(expected.iter())
+        {
             return Err(Error::format("nested edit verification failed"));
         }
         Ok(stage)
@@ -1690,9 +1784,11 @@ impl LayoutSession {
         let (frame, mut c) = pair(&text, &self.frx, &self.filename)?;
         let name = match edit {
             StructureEdit::Add { name, .. } => {
-                if self.contains_control_name(name) { return Err(Error::format("duplicate control name")); }
+                if self.contains_control_name(name) {
+                    return Err(Error::format("duplicate control name"));
+                }
                 name
-            },
+            }
             StructureEdit::Remove { index } => {
                 &self
                     .preview

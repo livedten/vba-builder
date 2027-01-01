@@ -293,8 +293,10 @@ fn next_control(
 ) -> Option<StructureEdit> {
     let name = (1..=2049)
         .map(|i| format!("{}{}", kind.name(), i))
-        .find(|name| !m.controls.iter().any(|c| c.name.eq_ignore_ascii_case(name))
-            && !session.is_some_and(|s| s.contains_control_name(name)))?;
+        .find(|name| {
+            !m.controls.iter().any(|c| c.name.eq_ignore_ascii_case(name))
+                && !session.is_some_and(|s| s.contains_control_name(name))
+        })?;
     Some(StructureEdit::Add {
         kind,
         name,
@@ -451,24 +453,42 @@ struct NestedDraft {
 }
 
 impl NestedPanel {
-    fn pending(&self, session: &LayoutSession, root: usize) -> Option<(ContainerTarget, Vec<NestedEdit>)> {
-        if session.preview().controls.get(root)?.name != self.root_name { return None; }
-        let target = ContainerTarget { root, page: (!session.container(root)?.page_labels.is_empty()).then_some(self.page) };
+    fn pending(
+        &self,
+        session: &LayoutSession,
+        root: usize,
+    ) -> Option<(ContainerTarget, Vec<NestedEdit>)> {
+        if session.preview().controls.get(root)?.name != self.root_name {
+            return None;
+        }
+        let target = ContainerTarget {
+            root,
+            page: (!session.container(root)?.page_labels.is_empty()).then_some(self.page),
+        };
         let draft = self.draft.as_ref()?;
         let child = session.nested_surface(target)?.children.get(draft.index)?;
         let pos = child.control.position?;
         let size = child.control.size?;
         let mut edits = Vec::new();
         if draft.geometry != [pos[0], pos[1], size[0], size[1]] {
-            edits.push(NestedEdit::Geometry(GeometryEdit { index: draft.index, position: [draft.geometry[0], draft.geometry[1]], size: [draft.geometry[2], draft.geometry[3]] }));
+            edits.push(NestedEdit::Geometry(GeometryEdit {
+                index: draft.index,
+                position: [draft.geometry[0], draft.geometry[1]],
+                size: [draft.geometry[2], draft.geometry[3]],
+            }));
         }
         let old_text = match child.text_property {
             Some(TextProperty::Caption) => child.control.caption.as_deref(),
             Some(TextProperty::Value) => child.control.value.as_deref(),
             None => None,
-        }.unwrap_or("");
+        }
+        .unwrap_or("");
         if let Some(property) = child.text_property.filter(|_| draft.text != old_text) {
-            edits.push(NestedEdit::Text { index: draft.index, property, value: draft.text.clone() });
+            edits.push(NestedEdit::Text {
+                index: draft.index,
+                property,
+                value: draft.text.clone(),
+            });
         }
         (!edits.is_empty()).then_some((target, edits))
     }
@@ -487,69 +507,127 @@ fn nested_panel(
     let data = session.container(root)?;
     let name = &session.preview().controls.get(root)?.name;
     if state.root_name != *name {
-        *state = NestedPanel { root_name: name.clone(), ..Default::default() };
+        *state = NestedPanel {
+            root_name: name.clone(),
+            ..Default::default()
+        };
     }
     let pending = state.pending(session, root).is_some();
     ui.strong(t("Container", "Контейнер"));
     if !data.page_labels.is_empty() {
         let old_page = state.page;
         state.page = state.page.min(data.page_labels.len() - 1);
-        ui.add_enabled_ui(allow && !pending, |ui| { egui::ComboBox::from_id_salt("nested_page").selected_text(&data.page_labels[state.page]).show_ui(ui, |ui| {
-            for (page, label) in data.page_labels.iter().enumerate() {
-                ui.selectable_value(&mut state.page, page, label);
-            }
-        }); });
+        ui.add_enabled_ui(allow && !pending, |ui| {
+            egui::ComboBox::from_id_salt("nested_page")
+                .selected_text(&data.page_labels[state.page])
+                .show_ui(ui, |ui| {
+                    for (page, label) in data.page_labels.iter().enumerate() {
+                        ui.selectable_value(&mut state.page, page, label);
+                    }
+                });
+        });
         if state.page != old_page {
             state.selected = None;
             state.draft = None;
             state.confirm_remove = false;
         }
     }
-    let target = ContainerTarget { root, page: (!data.page_labels.is_empty()).then_some(state.page) };
+    let target = ContainerTarget {
+        root,
+        page: (!data.page_labels.is_empty()).then_some(state.page),
+    };
     let surface = session.nested_surface(target)?;
     let can_edit = allow && session.structure_supported();
     if !session.structure_supported() {
-        ui.label(t("Native container is read-only", "Нативный контейнер только для чтения"));
+        ui.label(t(
+            "Native container is read-only",
+            "Нативный контейнер только для чтения",
+        ));
     }
-    ui.label(format!("{} × {} pt", (surface.size[0] as f32 * 72. / 2540.).round(), (surface.size[1] as f32 * 72. / 2540.).round()));
+    ui.label(format!(
+        "{} × {} pt",
+        (surface.size[0] as f32 * 72. / 2540.).round(),
+        (surface.size[1] as f32 * 72. / 2540.).round()
+    ));
     let mut action = None;
     ui.add_enabled_ui(can_edit && !pending, |ui| {
         ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("nested_kind").selected_text(kind.name()).show_ui(ui, |ui| {
-                for candidate in ToolboxControl::ALL.into_iter().filter(|c| !matches!(c, ToolboxControl::Frame | ToolboxControl::MultiPage)) {
-                    ui.selectable_value(kind, candidate, candidate.name());
-                }
-            });
-            if ui.add_enabled(!matches!(*kind, ToolboxControl::Frame | ToolboxControl::MultiPage), egui::Button::new(t("Add", "Добавить"))).clicked() {
-                if let Some(edit) = next_control(session.preview(), Some(session), *kind, [200, 200]) {
-                    action = Some(WorkAction::Nested(target, vec![NestedEdit::Structure(edit)]));
+            egui::ComboBox::from_id_salt("nested_kind")
+                .selected_text(kind.name())
+                .show_ui(ui, |ui| {
+                    for candidate in ToolboxControl::ALL
+                        .into_iter()
+                        .filter(|c| !matches!(c, ToolboxControl::Frame | ToolboxControl::MultiPage))
+                    {
+                        ui.selectable_value(kind, candidate, candidate.name());
+                    }
+                });
+            if ui
+                .add_enabled(
+                    !matches!(*kind, ToolboxControl::Frame | ToolboxControl::MultiPage),
+                    egui::Button::new(t("Add", "Добавить")),
+                )
+                .clicked()
+            {
+                if let Some(edit) =
+                    next_control(session.preview(), Some(session), *kind, [200, 200])
+                {
+                    action = Some(WorkAction::Nested(
+                        target,
+                        vec![NestedEdit::Structure(edit)],
+                    ));
                 }
             }
         });
     });
     let old = state.selected;
-    egui::ScrollArea::vertical().id_salt("nested_children").max_height(120.).show(ui, |ui| {
-        for (index, child) in surface.children.iter().enumerate() {
-            if ui.add_enabled_ui(allow && (!pending || state.selected == Some(index)), |ui| ui.selectable_label(state.selected == Some(index), format!("{} · {}", child.control.name, child.control.kind()))).inner.clicked() {
-                state.selected = Some(index);
+    egui::ScrollArea::vertical()
+        .id_salt("nested_children")
+        .max_height(120.)
+        .show(ui, |ui| {
+            for (index, child) in surface.children.iter().enumerate() {
+                if ui
+                    .add_enabled_ui(allow && (!pending || state.selected == Some(index)), |ui| {
+                        ui.selectable_label(
+                            state.selected == Some(index),
+                            format!("{} · {}", child.control.name, child.control.kind()),
+                        )
+                    })
+                    .inner
+                    .clicked()
+                {
+                    state.selected = Some(index);
+                }
             }
-        }
-    });
+        });
     if state.selected != old {
         state.draft = None;
         state.confirm_remove = false;
     }
-    let Some(index) = state.selected else { return action; };
-    let Some(child) = surface.children.get(index) else { state.selected = None; state.draft = None; return action; };
-    let (Some(pos), Some(size)) = (child.control.position, child.control.size) else { return action; };
+    let Some(index) = state.selected else {
+        return action;
+    };
+    let Some(child) = surface.children.get(index) else {
+        state.selected = None;
+        state.draft = None;
+        return action;
+    };
+    let (Some(pos), Some(size)) = (child.control.position, child.control.size) else {
+        return action;
+    };
     let original = [pos[0], pos[1], size[0], size[1]];
     let original_text = match child.text_property {
         Some(TextProperty::Caption) => child.control.caption.as_deref(),
         Some(TextProperty::Value) => child.control.value.as_deref(),
         None => None,
-    }.unwrap_or("");
+    }
+    .unwrap_or("");
     if state.draft.as_ref().is_none_or(|d| d.index != index) {
-        state.draft = Some(NestedDraft { index, geometry: original, text: original_text.into() });
+        state.draft = Some(NestedDraft {
+            index,
+            geometry: original,
+            text: original_text.into(),
+        });
     }
     let draft = state.draft.as_mut().unwrap();
     ui.add_enabled_ui(can_edit, |ui| {
@@ -557,33 +635,81 @@ fn nested_panel(
             ui.horizontal(|ui| {
                 ui.label(label);
                 let mut pt = f64::from(draft.geometry[i]) * 72. / 2540.;
-                if ui.add(egui::DragValue::new(&mut pt).speed(0.5).max_decimals(2).suffix(" pt")
-                    .range(if i < 2 { -28346.0..=28346.0 } else { 0.03..=28346.0 })).changed() {
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut pt)
+                            .speed(0.5)
+                            .max_decimals(2)
+                            .suffix(" pt")
+                            .range(if i < 2 {
+                                -28346.0..=28346.0
+                            } else {
+                                0.03..=28346.0
+                            }),
+                    )
+                    .changed()
+                {
                     draft.geometry[i] = (pt * 2540. / 72.).round() as i32;
                 }
             });
         }
         if let Some(property) = child.text_property {
-            ui.label(match property { TextProperty::Caption => "Caption", TextProperty::Value => "Value" });
+            ui.label(match property {
+                TextProperty::Caption => "Caption",
+                TextProperty::Value => "Value",
+            });
             ui.add(egui::TextEdit::singleline(&mut draft.text).char_limit(1024));
         }
         let mut edits = Vec::new();
         if draft.geometry != original {
-            edits.push(NestedEdit::Geometry(GeometryEdit { index, position: [draft.geometry[0], draft.geometry[1]], size: [draft.geometry[2], draft.geometry[3]] }));
+            edits.push(NestedEdit::Geometry(GeometryEdit {
+                index,
+                position: [draft.geometry[0], draft.geometry[1]],
+                size: [draft.geometry[2], draft.geometry[3]],
+            }));
         }
         if let Some(property) = child.text_property.filter(|_| draft.text != original_text) {
-            edits.push(NestedEdit::Text { index, property, value: draft.text.clone() });
+            edits.push(NestedEdit::Text {
+                index,
+                property,
+                value: draft.text.clone(),
+            });
         }
-        if ui.add_enabled(!edits.is_empty() && valid_geometry([draft.geometry[0], draft.geometry[1]], [draft.geometry[2], draft.geometry[3]]), egui::Button::new(t("Apply child properties", "Применить свойства элемента"))).clicked() {
+        if ui
+            .add_enabled(
+                !edits.is_empty()
+                    && valid_geometry(
+                        [draft.geometry[0], draft.geometry[1]],
+                        [draft.geometry[2], draft.geometry[3]],
+                    ),
+                egui::Button::new(t("Apply child properties", "Применить свойства элемента")),
+            )
+            .clicked()
+        {
             action = Some(WorkAction::Nested(target, edits));
         }
-        if ui.button(t("Reset child draft", "Сбросить свойства элемента")).clicked() {
+        if ui
+            .button(t("Reset child draft", "Сбросить свойства элемента"))
+            .clicked()
+        {
             draft.geometry = original;
             draft.text = original_text.to_owned();
         }
-        ui.checkbox(&mut state.confirm_remove, t("References reviewed", "Ссылки проверены"));
-        if ui.add_enabled(state.confirm_remove && !pending, egui::Button::new(t("Remove child", "Удалить элемент"))).clicked() {
-            action = Some(WorkAction::Nested(target, vec![NestedEdit::Structure(StructureEdit::Remove { index })]));
+        ui.checkbox(
+            &mut state.confirm_remove,
+            t("References reviewed", "Ссылки проверены"),
+        );
+        if ui
+            .add_enabled(
+                state.confirm_remove && !pending,
+                egui::Button::new(t("Remove child", "Удалить элемент")),
+            )
+            .clicked()
+        {
+            action = Some(WorkAction::Nested(
+                target,
+                vec![NestedEdit::Structure(StructureEdit::Remove { index })],
+            ));
         }
     });
     action
@@ -771,8 +897,11 @@ impl Designer {
             }
         }
         let draft_dirty = self.session.as_ref().is_some_and(|s| {
-            text_changed(s, &self.text_draft) || style_changed(s, &self.style_draft)
-                || self.selected.is_some_and(|root| self.nested.pending(s, root).is_some())
+            text_changed(s, &self.text_draft)
+                || style_changed(s, &self.style_draft)
+                || self
+                    .selected
+                    .is_some_and(|root| self.nested.pending(s, root).is_some())
         });
         let dirty = self.code.dirty()
             || self.unsaved
@@ -1896,7 +2025,8 @@ impl Designer {
             let nested = if matches!(&action, WorkAction::Nested(..)) {
                 None
             } else {
-                self.selected.and_then(|root| self.nested.pending(&source, root))
+                self.selected
+                    .and_then(|root| self.nested.pending(&source, root))
             };
             let mut selected = self
                 .selected
@@ -1933,7 +2063,11 @@ impl Designer {
                     }
                     if let Some((target, edits)) = nested {
                         for edit in edits {
-                            current = Arc::new(current.stage_nested(target, &edit).map_err(|e| e.to_string())?);
+                            current = Arc::new(
+                                current
+                                    .stage_nested(target, &edit)
+                                    .map_err(|e| e.to_string())?,
+                            );
                         }
                     }
                     match action {
@@ -1942,11 +2076,17 @@ impl Designer {
                                 StructureEdit::Add { name, .. } => Some(name.clone()),
                                 StructureEdit::Remove { .. } => None,
                             };
-                            current = Arc::new(current.stage_structure(&edit).map_err(|e| e.to_string())?);
+                            current = Arc::new(
+                                current.stage_structure(&edit).map_err(|e| e.to_string())?,
+                            );
                         }
                         WorkAction::Nested(target, edits) => {
                             for edit in edits {
-                                current = Arc::new(current.stage_nested(target, &edit).map_err(|e| e.to_string())?);
+                                current = Arc::new(
+                                    current
+                                        .stage_nested(target, &edit)
+                                        .map_err(|e| e.to_string())?,
+                                );
                             }
                         }
                         _ => {}
@@ -2091,21 +2231,45 @@ mod tests {
 
     #[test]
     fn nested_inspector_tracks_page_drafts_and_renders_in_both_languages() {
-        let session = LayoutSession::blank("Demo", "Demo", [6000, 4000], false, 1251).unwrap()
+        let session = LayoutSession::blank("Demo", "Demo", [6000, 4000], false, 1251)
+            .unwrap()
             .stage_structure(&StructureEdit::Add {
-                kind: ToolboxControl::MultiPage, name: "MultiPage1".into(), position: [100, 100], size: [3200, 2400],
-            }).unwrap()
-            .stage_nested(ContainerTarget { root: 0, page: Some(1) }, &NestedEdit::Structure(StructureEdit::Add {
-                kind: ToolboxControl::Label, name: "Label1".into(), position: [100, 100], size: [1000, 400],
-            })).unwrap();
+                kind: ToolboxControl::MultiPage,
+                name: "MultiPage1".into(),
+                position: [100, 100],
+                size: [3200, 2400],
+            })
+            .unwrap()
+            .stage_nested(
+                ContainerTarget {
+                    root: 0,
+                    page: Some(1),
+                },
+                &NestedEdit::Structure(StructureEdit::Add {
+                    kind: ToolboxControl::Label,
+                    name: "Label1".into(),
+                    position: [100, 100],
+                    size: [1000, 400],
+                }),
+            )
+            .unwrap();
         let mut editor = Designer::for_workspace(Arc::new(session));
         editor.selected = Some(0);
         editor.nested = NestedPanel {
-            root_name: "MultiPage1".into(), page: 1, selected: Some(0),
-            draft: Some(NestedDraft { index: 0, geometry: [100, 100, 1000, 400], text: "Changed".into() }),
+            root_name: "MultiPage1".into(),
+            page: 1,
+            selected: Some(0),
+            draft: Some(NestedDraft {
+                index: 0,
+                geometry: [100, 100, 1000, 400],
+                text: "Changed".into(),
+            }),
             confirm_remove: false,
         };
-        let (target, edits) = editor.nested.pending(editor.session.as_deref().unwrap(), 0).unwrap();
+        let (target, edits) = editor
+            .nested
+            .pending(editor.session.as_deref().unwrap(), 0)
+            .unwrap();
         assert_eq!(target.page, Some(1));
         assert_eq!(edits.len(), 1);
         assert!(matches!(edits[0], NestedEdit::Text { .. }));
