@@ -125,6 +125,7 @@ pub struct ProjectEditor {
     search_panel: bool,
     build_panel: bool,
     output_panel: bool,
+    problems_panel: bool,
     explorer_hidden: bool,
     explorer_width: f32,
     structure_requested: bool,
@@ -545,6 +546,7 @@ impl ProjectEditor {
                     });
                     ui.menu_button(t("View", "Вид"), |ui| {
                         ui.checkbox(&mut self.output_panel, t("Output", "Вывод"));
+                        ui.checkbox(&mut self.problems_panel, t("Problems", "Проблемы"));
                         ui.checkbox(&mut self.ai_sidebar, t("AI assistant", "ИИ-ассистент"));
                         ui.checkbox(&mut self.properties_open, t("Properties", "Свойства"));
                     });
@@ -958,6 +960,8 @@ impl ProjectEditor {
             ui.horizontal_top(|ui| {
                 let wide_ai = !designing && self.ai_sidebar && ui.available_width() >= 1000.;
                 let ai_width = if wide_ai { 300. } else { 0. };
+                let inspector = !designing && self.properties_open && !wide_ai;
+                let inspector_width = if inspector { 210. } else { 0. };
                 ui.vertical(|ui| {
                     ui.set_width(32.);
                     if activity_icon(ui, !self.explorer_hidden, 0).on_hover_text(t("Explorer", "Дерево проекта")).clicked() {
@@ -1128,7 +1132,7 @@ impl ProjectEditor {
                     ui.painter().vline(handle.rect.center().x, handle.rect.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
                 }
                 ui.vertical(|ui| {
-                    ui.set_width((ui.available_width() - ai_width - if wide_ai { 16. } else { 0. }).max(200.));
+                    ui.set_width((ui.available_width() - ai_width - inspector_width - if wide_ai || inspector { 16. } else { 0. }).max(200.));
         if let Some((index, designer)) = &mut self.designer {
             let index = *index;
             if ui
@@ -1246,24 +1250,6 @@ impl ProjectEditor {
                     if let Some(i) = self.selected {
                         let c = &work.components()[i];
                         ui.label(RichText::new(format!("{} — {}", c.name, c.kind)).strong());
-                        if self.properties_open {
-                            egui::Grid::new(("component_properties", self.generation, i))
-                                .num_columns(2)
-                                .show(ui, |ui| {
-                                    ui.label(t("Name", "Имя"));
-                                    ui.label(&c.name);
-                                    ui.end_row();
-                                    ui.label(t("Type", "Тип"));
-                                    ui.label(c.kind.to_string());
-                                    ui.end_row();
-                                    ui.label(t("Editable", "Редактирование"));
-                                    ui.label(if c.editable { t("Allowed", "Разрешено") } else { t("Read only", "Только чтение") });
-                                    ui.end_row();
-                                    ui.label(t("Draft", "Черновик"));
-                                    ui.label(if self.drafts.contains_key(&i) { t("Modified", "Изменён") } else { t("Unchanged", "Без изменений") });
-                                    ui.end_row();
-                                });
-                        }
                         if c.kind == Kind::Form && c.editable
                             && ui.button(t("Designer", "Конструктор")).clicked()
                         {
@@ -1386,6 +1372,36 @@ impl ProjectEditor {
                     }
 
                 });
+                if inspector && self.worker.is_none() {
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.set_width(inspector_width);
+                        ui.strong(t("Properties", "Свойства"));
+                        if let Some(i) = self.selected {
+                            let c = &work.components()[i];
+
+                            egui::Grid::new(("component_properties", self.generation, i))
+                                .num_columns(2)
+                                .show(ui, |ui| {
+                                    ui.label(t("Name", "Имя"));
+                                    ui.label(&c.name);
+                                    ui.end_row();
+                                    ui.label(t("Type", "Тип"));
+                                    ui.label(c.kind.to_string());
+                                    ui.end_row();
+                                    ui.label(t("Editable", "Редактирование"));
+                                    ui.label(if c.editable { t("Allowed", "Разрешено") } else { t("Read only", "Только чтение") });
+                                    ui.end_row();
+                                    ui.label(t("Draft", "Черновик"));
+                                    ui.label(if self.drafts.contains_key(&i) { t("Modified", "Изменён") } else { t("Unchanged", "Без изменений") });
+                                    ui.end_row();
+                                });
+
+                        } else {
+                            ui.label(t("Select a component", "Выберите компонент"));
+                        }
+                    });
+                }
                 if wide_ai && self.worker.is_none() {
                     ui.separator();
                     ui.vertical(|ui| {
@@ -1491,15 +1507,23 @@ impl ProjectEditor {
             });
                     });
             }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.selectable_label(self.problems_panel, t("Problems", "Проблемы")).clicked() { self.problems_panel = !self.problems_panel; self.output_panel = false; }
+                if ui.selectable_label(self.output_panel, t("Output", "Вывод")).clicked() { self.output_panel = !self.output_panel; self.problems_panel = false; }
+            });
+            if self.problems_panel {
+                ui.label(t("Structural validation only; native VBA compilation is not available.", "Только структурная проверка; компиляция в VBA недоступна."));
+                if ui.add_enabled(!designing, egui::Button::new(t("Run validation", "Запустить проверку"))).clicked() { action = Some(0); }
+            }
             if self.output_panel {
-                ui.separator();
-                ui.strong(t("Output", "Вывод"));
                 egui::ScrollArea::vertical().id_salt("project_output").max_height(90.).show(ui, |ui| {
                     ui.label(&self.message);
                 });
             }
             if let Some(action) = action {
                 self.output_panel = true;
+                self.problems_panel = false;
                 let drafts = self.drafts.clone();
                 let output = PathBuf::from(&self.output);
                 let full = self.full;
