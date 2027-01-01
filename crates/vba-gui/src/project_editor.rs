@@ -857,7 +857,6 @@ impl ProjectEditor {
                     self.start(move || work.stage_reference(&drafts, &edit).map(|w| JobResult::Stage(Arc::new(w), selected)).map_err(|e| e.to_string()));
                 }
             });
-            if self.worker.is_some() { return; }
 
                     });
             }
