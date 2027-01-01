@@ -607,8 +607,7 @@ impl Focus {
             {
                 self.project_editor
                     .apply_layout(model::WorkspaceLayout::default());
-                self.designer
-                    .apply_layout(model::DesignerLayout::default());
+                self.designer.apply_layout(model::DesignerLayout::default());
                 self.save();
             }
             ui.label(
