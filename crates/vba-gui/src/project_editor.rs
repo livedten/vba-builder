@@ -359,6 +359,7 @@ impl ProjectEditor {
                         .map_err(|e| e.to_string())
                 });
             }
+            if self.worker.is_some() { return; }
             egui::CollapsingHeader::new(t("Open source tree", "Открыть дерево исходников")).show(
                 ui,
                 |ui| {
@@ -794,6 +795,9 @@ impl ProjectEditor {
                     }
 
                 });
+                if self.worker.is_some() {
+                    return;
+                }
                 ui.separator();
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - ai_width - if wide_ai { 16. } else { 0. }).max(200.));
@@ -988,6 +992,9 @@ impl ProjectEditor {
                     });
                 }
             });
+            if self.worker.is_some() {
+                return;
+            }
             ui.separator();
             ui.horizontal(|ui| {
                 ui.add(
