@@ -208,7 +208,12 @@ impl CodeEditor {
 // https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/keypress-event
 // https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/beforeupdate-event
 const FORM_EVENTS: &[&str] = &[
-    "Initialize", "Activate", "Deactivate", "Terminate", "Click", "QueryClose",
+    "Initialize",
+    "Activate",
+    "Deactivate",
+    "Terminate",
+    "Click",
+    "QueryClose",
 ];
 
 fn control_events(class: u16) -> &'static [&'static str] {
@@ -340,24 +345,43 @@ mod tests {
         assert!(control_events(47).contains(&"Scroll"));
         assert!(control_events(0x7fff).is_empty());
         for event in control_events(16) {
-            assert!(append_handler("Option Explicit", &format!("SpinButton1_{event}"), "").is_some());
+            assert!(
+                append_handler("Option Explicit", &format!("SpinButton1_{event}"), "").is_some()
+            );
         }
     }
     #[test]
     fn signatures_distinguish_form_tabs_and_text_controls() {
         for (class, name, event, parameters) in [
-            (None, "UserForm", "QueryClose", "Cancel As Integer, CloseMode As Integer"),
+            (
+                None,
+                "UserForm",
+                "QueryClose",
+                "Cancel As Integer, CloseMode As Integer",
+            ),
             (Some(57), "MultiPage1", "Click", "ByVal Index As Long"),
             (Some(18), "TabStrip1", "Click", "ByVal Index As Long"),
-            (Some(23), "TextBox1", "KeyPress", "ByVal KeyANSI As MSForms.ReturnInteger"),
-            (Some(23), "TextBox1", "BeforeUpdate", "ByVal Cancel As MSForms.ReturnBoolean"),
+            (
+                Some(23),
+                "TextBox1",
+                "KeyPress",
+                "ByVal KeyANSI As MSForms.ReturnInteger",
+            ),
+            (
+                Some(23),
+                "TextBox1",
+                "BeforeUpdate",
+                "ByVal Cancel As MSForms.ReturnBoolean",
+            ),
             (Some(17), "CommandButton1", "Click", ""),
         ] {
             let handler = format!("{name}_{event}");
             assert_eq!(event_parameters(class, event), parameters);
-            assert!(append_handler("", &handler, parameters)
-                .unwrap()
-                .contains(&format!("Private Sub {handler}({parameters})")));
+            assert!(
+                append_handler("", &handler, parameters)
+                    .unwrap()
+                    .contains(&format!("Private Sub {handler}({parameters})"))
+            );
         }
     }
 

@@ -316,11 +316,7 @@ fn next_control(
 
 const PAGE_HEADER: f32 = 18.;
 
-fn page_tabs(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    labels: &[String],
-) -> Vec<egui::Rect> {
+fn page_tabs(painter: &egui::Painter, rect: egui::Rect, labels: &[String]) -> Vec<egui::Rect> {
     let font = egui::FontId::proportional(11.);
     let mut x = rect.left();
     let mut tabs = Vec::new();
@@ -364,7 +360,10 @@ fn child_rect(
     draft: Option<&NestedDraft>,
 ) -> Option<egui::Rect> {
     let pos = child.control.position?;
-    let size = child.control.size.or_else(|| child.container.as_ref().map(|c| c.size))?;
+    let size = child
+        .control
+        .size
+        .or_else(|| child.container.as_ref().map(|c| c.size))?;
     let [x, y, w, h] = draft.map_or([pos[0], pos[1], size[0], size[1]], |d| d.geometry);
     let offset = if has_tabs { PAGE_HEADER } else { 0. };
     let surface = egui::Rect::from_min_max(rect.min + egui::vec2(0., offset), rect.max);
@@ -394,14 +393,27 @@ fn container_hit(
     if !rect.contains(point) {
         return ContainerHit::Background;
     }
-    for (i, tab) in page_tabs(painter, rect, &data.page_labels).iter().enumerate() {
+    for (i, tab) in page_tabs(painter, rect, &data.page_labels)
+        .iter()
+        .enumerate()
+    {
         if tab.contains(point) {
             return ContainerHit::Page(i);
         }
     }
-    for (i, child) in displayed_children(data, state.page).iter().enumerate().rev() {
-        if child_rect(child, rect, factor, !data.page_labels.is_empty(), state.draft.as_ref().filter(|d| d.index == i))
-            .is_some_and(|r| r.contains(point))
+    for (i, child) in displayed_children(data, state.page)
+        .iter()
+        .enumerate()
+        .rev()
+    {
+        if child_rect(
+            child,
+            rect,
+            factor,
+            !data.page_labels.is_empty(),
+            state.draft.as_ref().filter(|d| d.index == i),
+        )
+        .is_some_and(|r| r.contains(point))
         {
             return ContainerHit::Child(i);
         }
@@ -441,7 +453,10 @@ fn paint_container(
             );
         }
     } else {
-        for (i, tab) in page_tabs(&p, rect, &data.page_labels).into_iter().enumerate() {
+        for (i, tab) in page_tabs(&p, rect, &data.page_labels)
+            .into_iter()
+            .enumerate()
+        {
             let label = &data.page_labels[i];
             p.rect_filled(
                 tab,
@@ -468,7 +483,9 @@ fn paint_container(
         }
     }
     for (index, child) in displayed_children(data, active_page).iter().enumerate() {
-        let draft = state.and_then(|s| s.draft.as_ref()).filter(|d| d.index == index);
+        let draft = state
+            .and_then(|s| s.draft.as_ref())
+            .filter(|d| d.index == index);
         let Some(cr) = child_rect(child, rect, factor, !data.page_labels.is_empty(), draft) else {
             continue;
         };
@@ -476,7 +493,9 @@ fn paint_container(
             paint_container(&p, cr, container, factor, depth + 1, None);
         } else {
             let q = p.with_clip_rect(cr.intersect(p.clip_rect()));
-            let style = draft.and_then(|d| d.style.as_ref()).or(child.style.as_ref());
+            let style = draft
+                .and_then(|d| d.style.as_ref())
+                .or(child.style.as_ref());
             let fg = style
                 .and_then(|s| s.fore_color)
                 .and_then(rgb_color)
@@ -2571,16 +2590,21 @@ mod tests {
                 size: [3200, 2400],
             })
             .unwrap();
-        let target = ContainerTarget { root: 0, page: Some(1) };
-        let session = session.stage_nested(
-            target,
-            &NestedEdit::Structure(StructureEdit::Add {
-                kind: ToolboxControl::Label,
-                name: "Label1".into(),
-                position: [100, 100],
-                size: [1000, 400],
-            }),
-        ).unwrap();
+        let target = ContainerTarget {
+            root: 0,
+            page: Some(1),
+        };
+        let session = session
+            .stage_nested(
+                target,
+                &NestedEdit::Structure(StructureEdit::Add {
+                    kind: ToolboxControl::Label,
+                    name: "Label1".into(),
+                    position: [100, 100],
+                    size: [1000, 400],
+                }),
+            )
+            .unwrap();
         let data = session.container(0).unwrap();
         let mut state = NestedPanel::default();
         state.bind("MultiPage1");
@@ -2592,7 +2616,8 @@ mod tests {
                 let hit = container_hit(ui.painter(), rect, data, 0.1, &state, tabs[1].center());
                 assert_eq!(hit, ContainerHit::Page(1));
                 state.select_hit(hit, false);
-                let hit = container_hit(ui.painter(), rect, data, 0.1, &state, egui::pos2(40., 50.));
+                let hit =
+                    container_hit(ui.painter(), rect, data, 0.1, &state, egui::pos2(40., 50.));
                 assert_eq!(hit, ContainerHit::Child(0));
                 state.select_hit(hit, false);
                 state.start_drag(data, 0);
@@ -2602,8 +2627,18 @@ mod tests {
                 state.select_hit(ContainerHit::Page(0), true);
                 assert_eq!(state.page, 1);
                 let stage = session.stage_nested(actual, &edits[0]).unwrap();
-                assert_eq!(stage.nested_surface(target).unwrap().children[0].control.position, Some([200, 100]));
-                assert_eq!(session.nested_surface(target).unwrap().children[0].control.position, Some([100, 100]));
+                assert_eq!(
+                    stage.nested_surface(target).unwrap().children[0]
+                        .control
+                        .position,
+                    Some([200, 100])
+                );
+                assert_eq!(
+                    session.nested_surface(target).unwrap().children[0]
+                        .control
+                        .position,
+                    Some([100, 100])
+                );
             });
         });
     }
