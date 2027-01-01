@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — target 0.9.26-alpha.1
+
+- Project-first workspace with automatic opening from the file picker, project creation entry point, component tree, references, context actions and double-click form designer access.
+- Side-by-side source editor, optional AI sidebar, component properties, independent component-name filter, tab navigation and bulk tab closing while retaining drafts in memory.
+- Project-wide draft and staged-change indicators, source metrics, copy code action and save-as SWP workflow with existing-file protection.
+- Single active background workspace worker; preserve existing CLI and Rust/egui architecture.
+- IDE modernization roadmap and Windows validation workflow. PowerPoint and Access are deferred roadmap targets, not removed compatibility.
+- Windows and Linux test and Clippy stages passed for source revision 5901dc36; release builds, GUI smoke tests and native host acceptance remain pending at the time of this entry. No new release published.
+
 ## 0.9.25-alpha.1
 
 - Local development tools: bounded lexical scan of current drafts for missing Option Explicit, possible unresolved assignment/call targets and external constants; inventory of dotted members and a deliberately small, documented SOLIDWORKS obsolete-member advisory catalog with official source links. No type resolution, automatic replacement, host execution or claim of compilation.
