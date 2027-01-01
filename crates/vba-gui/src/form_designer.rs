@@ -321,6 +321,7 @@ fn paint_container(
     factor: f32,
     depth: usize,
     active_page: usize,
+    selected_child: Option<usize>,
 ) {
     if depth >= 8 || !rect.is_positive() {
         return;
@@ -389,7 +390,7 @@ fn paint_container(
             .and_then(|c| c.container.as_ref())
             .map_or(&data.children, |page| &page.children)
     };
-    for child in children {
+    for (index, child) in children.iter().enumerate() {
         let Some(pos) = child.control.position else {
             continue;
         };
@@ -409,31 +410,39 @@ fn paint_container(
             continue;
         }
         if let Some(container) = &child.container {
-            paint_container(&p, cr, container, factor, depth + 1, 0);
+            paint_container(&p, cr, container, factor, depth + 1, 0, None);
         } else {
             let q = p.with_clip_rect(cr.intersect(p.clip_rect()));
-            let label = child
-                .control
-                .caption
-                .as_deref()
-                .or(child.control.value.as_deref())
-                .unwrap_or("");
-            if child.control.kind() != "Label" {
-                q.rect_filled(cr, 2., Color32::WHITE);
-                q.rect_stroke(
-                    cr,
-                    2.,
-                    egui::Stroke::new(1_f32, Color32::GRAY),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            q.text(
-                cr.left_center() + egui::vec2(3., 0.),
-                egui::Align2::LEFT_CENTER,
-                label,
-                font.clone(),
-                Color32::DARK_GRAY,
+            let style = child.style.as_ref();
+            let fg = style.and_then(|s| s.fore_color).and_then(rgb_color).unwrap_or(Color32::DARK_GRAY);
+            let back = style.and_then(|s| s.back_color).and_then(rgb_color);
+            let child_font = style.and_then(|s| s.font.as_ref()).map_or_else(
+                || font.clone(), |f| egui::FontId::proportional((f.height_twips as f32 * 2540. / 1440. * factor).clamp(7., 72.)),
             );
+            let label = child.control.caption.as_deref().or(child.control.value.as_deref()).unwrap_or("");
+            if child.control.kind() != "Label" || back.is_some() {
+                q.rect_filled(cr, 2., back.unwrap_or(Color32::WHITE));
+                if child.control.kind() != "Label" {
+                    q.rect_stroke(cr, 2., egui::Stroke::new(1_f32, Color32::GRAY), egui::StrokeKind::Inside);
+                }
+            }
+            if let Some(labels) = &child.tab_labels {
+                let mut x = cr.left();
+                for label in labels {
+                    let width = q.layout_no_wrap(label.clone(), child_font.clone(), fg).size().x + 12.;
+                    let tab = egui::Rect::from_min_size(egui::pos2(x, cr.top()), egui::vec2(width, 18.));
+                    q.rect_filled(tab, 2., Color32::LIGHT_GRAY);
+                    q.rect_stroke(tab, 2., egui::Stroke::new(1_f32, Color32::GRAY), egui::StrokeKind::Inside);
+                    q.text(tab.center(), egui::Align2::CENTER_CENTER, label, child_font.clone(), fg);
+                    x += width;
+                    if x >= cr.right() { break; }
+                }
+            } else {
+                q.text(cr.left_center() + egui::vec2(3., 0.), egui::Align2::LEFT_CENTER, label, child_font, fg);
+            }
+        }
+        if selected_child == Some(index) {
+            p.rect_stroke(cr, 2., egui::Stroke::new(2_f32, Color32::from_rgb(25, 92, 198)), egui::StrokeKind::Inside);
         }
     }
 }
@@ -450,6 +459,7 @@ struct NestedDraft {
     index: usize,
     geometry: [i32; 4],
     text: String,
+    style: Option<StyleProperties>,
 }
 
 impl NestedPanel {
@@ -489,6 +499,9 @@ impl NestedPanel {
                 property,
                 value: draft.text.clone(),
             });
+        }
+        if let Some(style) = draft.style.as_ref().filter(|style| Some(*style) != child.style.as_ref()) {
+            edits.push(NestedEdit::Style { index: draft.index, style: style.clone() });
         }
         (!edits.is_empty()).then_some((target, edits))
     }
@@ -627,6 +640,7 @@ fn nested_panel(
             index,
             geometry: original,
             text: original_text.into(),
+            style: child.style.clone(),
         });
     }
     let draft = state.draft.as_mut().unwrap();
@@ -660,6 +674,44 @@ fn nested_panel(
             });
             ui.add(egui::TextEdit::singleline(&mut draft.text).char_limit(1024));
         }
+        if let Some(style) = &mut draft.style {
+            egui::CollapsingHeader::new(t("Appearance and tab order", "Оформление и порядок перехода")).show(ui, |ui| {
+                color_property(ui, "ForeColor", &mut style.fore_color, 0, lang);
+                color_property(ui, "BackColor", &mut style.back_color, 0xffffff, lang);
+                if let Some(width) = &mut style.list_width {
+                    ui.horizontal(|ui| {
+                        ui.label("ListWidth");
+                        let mut pt = f64::from(*width) * 72. / 2540.;
+                        if ui.add(egui::DragValue::new(&mut pt).speed(1.).max_decimals(2).suffix(" pt").range(0.0..=28346.0)).changed() {
+                            *width = (pt * 2540. / 72.).round() as u32;
+                        }
+                    });
+                }
+                ui.horizontal(|ui| {
+                    ui.label("TabIndex");
+                    ui.add(egui::DragValue::new(&mut style.tab_index).range(0..=surface.children.len().saturating_sub(1) as i16));
+                });
+                if let Some(f) = &mut style.font {
+                    ui.label("Font");
+                    ui.add(egui::TextEdit::singleline(&mut f.name).char_limit(128));
+                    ui.horizontal(|ui| {
+                        ui.label(t("Size", "Размер"));
+                        let mut pt = f64::from(f.height_twips) / 20.;
+                        if ui.add(egui::DragValue::new(&mut pt).speed(0.25).max_decimals(2).suffix(" pt").range(1.0..=72.0)).changed() {
+                            f.height_twips = (pt * 20.).round() as u32;
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        for (bit, label) in [(1, t("Bold", "Жирный")), (2, t("Italic", "Курсив")), (4, t("Underline", "Подчёркнутый")), (8, t("Strikeout", "Зачёркнутый"))] {
+                            let mut on = f.effects & bit != 0;
+                            if ui.checkbox(&mut on, label).changed() {
+                                if on { f.effects |= bit; } else { f.effects &= !bit; }
+                            }
+                        }
+                    });
+                }
+            });
+        }
         let mut edits = Vec::new();
         if draft.geometry != original {
             edits.push(NestedEdit::Geometry(GeometryEdit {
@@ -674,6 +726,9 @@ fn nested_panel(
                 property,
                 value: draft.text.clone(),
             });
+        }
+        if let Some(style) = draft.style.as_ref().filter(|style| Some(*style) != child.style.as_ref()) {
+            edits.push(NestedEdit::Style { index, style: style.clone() });
         }
         if ui
             .add_enabled(
@@ -694,6 +749,7 @@ fn nested_panel(
         {
             draft.geometry = original;
             draft.text = original_text.to_owned();
+            draft.style = child.style.clone();
         }
         ui.checkbox(
             &mut state.confirm_remove,
@@ -1393,7 +1449,8 @@ impl Designer {
                         }
                         if let Some(container) = container {
                             let page = if self.selected == Some(i) && self.nested.root_name == c.name { self.nested.page } else { 0 };
-                            paint_container(&painter, cr, container, factor, 0, page);
+                            let child = if self.selected == Some(i) && self.nested.root_name == c.name { self.nested.selected } else { None };
+                            paint_container(&painter, cr, container, factor, 0, page, child);
                             if self.selected == Some(i) {
                                 painter.rect_stroke(cr, 2., egui::Stroke::new(2_f32, Color32::from_rgb(25, 92, 198)), egui::StrokeKind::Inside);
                             }
@@ -1594,18 +1651,18 @@ impl Designer {
             handle.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
             ui.vertical(|ui| {
                 ui.set_width(inspector_width);
-                if let (Some(index), Some(session)) = (self.selected, self.session.as_deref())
-                    && let Some(action) = nested_panel(ui, lang, session, index, &mut self.nested, &mut self.toolbox_kind, !saving && requested.is_none()) {
-                    requested = Some(action);
-                }
-
-                let can_save_text = !saving && requested.is_none();
                 let before_properties = snapshot(m);
                 let mut record_property = false;
                 egui::ScrollArea::vertical()
                     .id_salt("form_property_inspector")
                     .max_height(canvas_height(ui.ctx().screen_rect().height()))
                     .show(ui, |ui| {
+                if let (Some(index), Some(session)) = (self.selected, self.session.as_deref())
+                    && let Some(action) = nested_panel(ui, lang, session, index, &mut self.nested, &mut self.toolbox_kind, !saving && requested.is_none()) {
+                    requested = Some(action);
+                }
+
+                let can_save_text = !saving && requested.is_none();
             ui.heading(t("Properties", "Свойства"));
             if let Some(c) = self.selected.and_then(|i| m.controls.get_mut(i)) {
                 ui.label(format!("Name: {}", c.name));
@@ -2263,6 +2320,7 @@ mod tests {
                 index: 0,
                 geometry: [100, 100, 1000, 400],
                 text: "Changed".into(),
+                style: None,
             }),
             confirm_remove: false,
         };

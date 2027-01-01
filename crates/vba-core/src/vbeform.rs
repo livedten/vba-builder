@@ -1017,6 +1017,8 @@ pub struct ContainerChild {
     pub control: crate::form_preview::Control,
     pub container: Option<Box<ContainerPreview>>,
     pub text_property: Option<crate::form_preview::TextProperty>,
+    pub style: Option<crate::form_preview::StyleProperties>,
+    pub tab_labels: Option<Vec<String>>,
 }
 
 fn parent_storage_name(id: u32) -> String {
@@ -1082,10 +1084,14 @@ fn load_container(
                 control,
                 container: Some(Box::new(container)),
                 text_property: None,
+                style: None,
+                tab_labels: None,
             });
         }
     } else {
         let properties = fp::text_properties(&f, &o).unwrap_or_default();
+        let styles = fp::style_properties(&f, &o).unwrap_or_default();
+        let tabs = fp::tab_labels(&f, &o)?;
         for (i, control) in controls.into_iter().enumerate() {
             let container = parents.get(&i).and_then(|id| {
                 load_container(
@@ -1102,6 +1108,8 @@ fn load_container(
                 control,
                 container,
                 text_property: properties.get(i).copied().flatten(),
+                style: styles.get(i).cloned().flatten(),
+                tab_labels: tabs.get(i).cloned().flatten(),
             });
         }
     }
@@ -1372,6 +1380,10 @@ pub struct ContainerTarget {
 pub enum NestedEdit {
     Structure(crate::form_preview::StructureEdit),
     Geometry(crate::form_preview::GeometryEdit),
+    Style {
+        index: usize,
+        style: crate::form_preview::StyleProperties,
+    },
     Text {
         index: usize,
         property: crate::form_preview::TextProperty,
@@ -1736,6 +1748,11 @@ impl LayoutSession {
                 c.size = Some(edit.size);
                 (nf, no, controls)
             }
+            NestedEdit::Style { index, style } => {
+                let (nf, no) = fp::edit_style(&lf, &lo, *index, style)?;
+                let controls = surface.children.iter().map(|c| c.control.clone()).collect();
+                (nf, no, controls)
+            }
             NestedEdit::Text {
                 index,
                 property,
@@ -1758,6 +1775,10 @@ impl LayoutSession {
             .ne(expected.iter())
         {
             return Err(Error::format("nested edit verification failed"));
+        }
+        if matches!(edit, NestedEdit::Style { index, style }
+            if after.children.get(*index).and_then(|c| c.style.as_ref()) != Some(style)) {
+            return Err(Error::format("nested style verification failed"));
         }
         Ok(stage)
     }
