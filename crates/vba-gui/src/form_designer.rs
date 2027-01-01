@@ -866,18 +866,19 @@ impl Designer {
                     if !cr.is_positive() {
                         continue;
                     }
-                    let resp = ui.interact(
-                        cr,
-                        ui.id().with(("preview_control", i)),
-                        if self.placing || saving {
-                            egui::Sense::hover()
-                        } else if can_edit && editable(c) {
-                            egui::Sense::click_and_drag()
-                        } else {
-                            egui::Sense::click()
-                        },
-                    )
-                    .on_hover_text(format!("{} ({})", c.name, c.kind()));
+                    let resp = ui
+                        .interact(
+                            cr,
+                            ui.id().with(("preview_control", i)),
+                            if self.placing || saving {
+                                egui::Sense::hover()
+                            } else if can_edit && editable(c) {
+                                egui::Sense::click_and_drag()
+                            } else {
+                                egui::Sense::click()
+                            },
+                        )
+                        .on_hover_text(format!("{} ({})", c.name, c.kind()));
                     if (resp.clicked() || resp.dragged())
                         && (!draft_dirty || self.selected == Some(i))
                     {
