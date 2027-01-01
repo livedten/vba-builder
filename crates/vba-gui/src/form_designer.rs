@@ -1313,14 +1313,20 @@ impl Designer {
             let control = self.selected.and_then(|root| {
                 let parent = m.controls.get(root)?;
                 let selected_child = (self.nested.root_name == parent.name)
-                    .then_some(self.nested.selected).flatten();
+                    .then_some(self.nested.selected)
+                    .flatten();
                 let child = selected_child.and_then(|index| {
                     let session = self.session.as_deref()?;
                     let target = ContainerTarget {
                         root,
-                        page: (!session.container(root)?.page_labels.is_empty()).then_some(self.nested.page),
+                        page: (!session.container(root)?.page_labels.is_empty())
+                            .then_some(self.nested.page),
                     };
-                    session.nested_surface(target)?.children.get(index).map(|child| &child.control)
+                    session
+                        .nested_surface(target)?
+                        .children
+                        .get(index)
+                        .map(|child| &child.control)
                 });
                 child.or(Some(parent))
             });

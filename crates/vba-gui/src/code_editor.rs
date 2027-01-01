@@ -325,19 +325,26 @@ mod tests {
     }
     #[test]
     fn event_picker_follows_selected_control() {
-        let session = LayoutSession::blank("Demo", "Demo", [6000, 4000], false, 1251).unwrap()
+        let session = LayoutSession::blank("Demo", "Demo", [6000, 4000], false, 1251)
+            .unwrap()
             .stage_structure(&vba_core::form_preview::StructureEdit::Add {
                 kind: vba_core::form_preview::ToolboxControl::TextBox,
                 name: "TextBox1".into(),
                 position: [100, 100],
                 size: [1000, 400],
-            }).unwrap();
+            })
+            .unwrap();
         let mut editor = CodeEditor::default();
         editor.load(Some(&session));
         let ctx = egui::Context::default();
         let frame = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                editor.ui(ui, Language::English, true, session.preview().controls.first());
+                editor.ui(
+                    ui,
+                    Language::English,
+                    true,
+                    session.preview().controls.first(),
+                );
             });
         });
         assert!(!frame.shapes.is_empty());
