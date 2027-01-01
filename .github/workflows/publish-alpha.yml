@@ -1,0 +1,111 @@
+name: Publish verified 0.9.23 alpha
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-alpha.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: publish-0.9.23-alpha.1
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'livedten/vba-builder'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: livedten/vba-builder
+      TARGET: 7061d2bc3e268073a8a6abab9110cb37d503e267
+      RUN_ID: '53111970823'
+      VERSION: '0.9.23-alpha.1'
+      TAG: v0.9.23-alpha.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Confirm exact tested main commit and unused tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$TARGET" HEAD
+          gh run view "$RUN_ID" --json headSha,headBranch,status,conclusion > run.json
+          python - <<'PY'
+          import json, os
+          with open("run.json", encoding="utf-8") as f:
+              r = json.load(f)
+          assert r["headSha"] == os.environ["TARGET"]
+          assert r["headBranch"] == "main"
+          assert r["status"] == "completed" and r["conclusion"] == "success"
+          PY
+          if test -n "$(git ls-remote --tags origin "refs/tags/$TAG")"; then
+            echo "Tag already exists; refusing to replace it."
+            exit 1
+          fi
+      - name: Download verified CI packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          for os in windows ubuntu macos; do
+            gh run download "$RUN_ID" --name "vba-builder-$os-latest-package" --dir "verified/$os"
+          done
+      - name: Verify checksums and embedded build identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib, os, re, shutil, tarfile, zipfile
+          from pathlib import Path
+          out = Path("release-assets")
+          out.mkdir()
+          version = os.environ["VERSION"]
+          target = os.environ["TARGET"]
+          checksums = []
+          for platform in ("windows", "ubuntu", "macos"):
+              root = Path("verified") / platform
+              lines = (root / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines()
+              assert len(lines) == 1
+              expected, name = lines[0].split("  ", 1)
+              assert re.fullmatch(r"[a-f0-9]{64}", expected)
+              assert re.fullmatch(r"vba-builder-" + re.escape(version) + r"-[a-zA-Z0-9._-]+\.(?:zip|tar\.gz)", name)
+              assert name.endswith(".zip" if platform == "windows" else ".tar.gz")
+              assert {"windows": "windows", "ubuntu": "linux", "macos": "apple-darwin"}[platform] in name
+              archive = root / name
+              assert archive.is_file()
+              assert hashlib.sha256(archive.read_bytes()).hexdigest() == expected
+              if platform == "windows":
+                  with zipfile.ZipFile(archive) as z:
+                      info = z.read("BUILD-INFO.txt").decode("utf-8")
+              else:
+                  with tarfile.open(archive, "r:gz") as t:
+                      with t.extractfile("BUILD-INFO.txt") as f:
+                          info = f.read().decode("utf-8")
+              assert f"Version: {version}" in info.splitlines()
+              assert f"Commit: {target}" in info.splitlines()
+              shutil.copyfile(archive, out / name)
+              checksums.append(f"{expected}  {name}\n")
+          (out / "SHA256SUMS.txt").write_text("".join(sorted(checksums)), encoding="ascii", newline="\n")
+          PY
+      - name: Publish prerelease (not latest)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'NOTES'
+          ## VBA Builder 0.9.23-alpha.1
+
+          Experimental alpha for testing; not a stable v1.0 release.
+
+          - SOLIDWORKS API help context with selected host year and binding preference.
+          - Opt-in AI assistant with provider/model selection, request preview and reviewable source edits.
+          - Local project sessions, staged references and structural comparison.
+          - Fixed Windows UTF-8 packaging and included the AI guide.
+
+          Windows x64, Linux and macOS packages were built and tested in [CI run 53111970823](https://github.com/livedten/vba-builder/actions/runs/53111970823). SHA-256 checksums are attached. No real VBA-host compatibility or live AI-provider acceptance is claimed. Test on copies of macros and retain originals.
+
+          Русский: предварительная версия для тестирования. Проверка реальных VBA-хостов ещё не завершена.
+          NOTES
+          gh release create "$TAG" release-assets/* --target "$TARGET" --title "VBA Builder $VERSION" --notes-file release-notes.md --prerelease --latest=false
+          gh release view "$TAG" --json tagName,isPrerelease,isDraft,url,assets
