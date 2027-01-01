@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.20-alpha.1
+
+- Explicit local workspace checkpoints (.vbasession): checksummed versioned single-file storage of current and initial standalone CFB snapshots, code drafts, tabs, selection and export preferences. Restore without external template files; preserve unfinished drafts without building them. No automatic writing, overwrites, encryption or persistent undo history. Applied designer changes are retained; uncommitted designer sessions are not.
+- Workspace reference panel stages registered-library add/remove and compatible empty-target donor copy with code drafts, sharing CLI verification and protection guards. Local comparisons list added/removed/modified modules, reference groups and storage entries with bounded display; order-only changes remain reflected in summary.
+
 ## 0.9.19-alpha.1
 
 - Focus workspace reopens canonical exported source trees using the exact bundled or explicit manifest template; optional template bundling for ordinary exports, with SHA-256 and existing source/resource validation. Local comparison against the opened snapshot includes pending drafts. Bounded in-memory project undo/redo restores drafts, form/structure snapshots and tabs; no native host validation implied.

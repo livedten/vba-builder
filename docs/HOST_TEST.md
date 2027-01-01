@@ -73,3 +73,16 @@ A complete basic report is not a complete host release gate: forms, other
 supported operations and regression coverage remain separate requirements.
 
 For investigating rejection of a known-good template after rebuilding, use the separate [differential four-variant SWP probe](REBUILD_PROBE.md). It is not a full native acceptance test.
+
+### Workspace checkpoint / reference edit regression (alpha)
+
+For a disposable, original synthetic test project, open it in Focus workspace. Edit
+a module, apply a supported form change if available, save a new local session,
+close the workspace, restore the session and verify its drafts/tabs and comparison
+baseline. Save the restored project as a new SWP or supported target. If testing
+registered-reference editing, use a test library that is legitimately installed
+in the target host; inspect the native reference list and compile in that host.
+Never save over the original. Record the exact input/output hashes and host
+version in the existing evidence workflow; a successful session restore is not
+a passing native-host test. Session files contain complete VBA snapshots and
+must not be attached to public evidence or committed.

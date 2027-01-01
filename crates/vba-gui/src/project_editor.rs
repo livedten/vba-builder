@@ -1,4 +1,4 @@
-//! Focus multi-component workspace. Source and drafts stay local and in memory.
+//! Focus multi-component workspace. Checkpoints are explicit local files.
 use crate::{code_editor::highlight, form_designer::Designer, navigation, operations::Language};
 use eframe::egui::{self, FontId, RichText};
 use std::{
@@ -11,7 +11,11 @@ use std::{
 };
 use vba_core::{
     Kind,
-    manifest::{Workspace, WorkspaceEdit},
+    manifest::{
+        Workspace, WorkspaceEdit,
+        session::{self, SessionState},
+    },
+    references::WorkspaceReferenceEdit,
 };
 
 const LIMIT: usize = 512 * 1024;
@@ -42,6 +46,7 @@ fn keep_revision(history: &mut VecDeque<Revision>, revision: Revision) {
 
 enum JobResult {
     Open(Arc<Workspace>),
+    Restore(Box<session::Session>),
     Stage(Arc<Workspace>, Option<String>),
     Design(usize, Arc<vba_core::vbeform::LayoutSession>),
     Saved(String),
@@ -76,6 +81,9 @@ pub struct ProjectEditor {
     source_dir: String,
     source_template: String,
     bundle_template: bool,
+    session_path: String,
+    reference_remove: String,
+    confirm_reference_remove: bool,
 }
 
 impl ProjectEditor {
@@ -95,6 +103,7 @@ impl ProjectEditor {
 
     fn record_revision(&mut self) {
         self.confirm_discard = false;
+        self.confirm_reference_remove = false;
         self.redo.clear();
         if let Some(revision) = self.revision() {
             keep_revision(&mut self.undo, revision);
@@ -121,6 +130,7 @@ impl ProjectEditor {
         self.jump = None;
         self.completion = false;
         self.confirm_remove = false;
+        self.confirm_reference_remove = false;
         self.confirm_discard = false;
         self.designer = None;
         true
@@ -162,6 +172,8 @@ impl ProjectEditor {
                     self.worker = None;
                     match result {
                         Ok(JobResult::Open(work)) => {
+                            self.reference_remove.clear();
+                            self.confirm_reference_remove = false;
                             self.baseline = Some(work.clone());
                             self.undo.clear();
                             self.redo.clear();
@@ -184,6 +196,36 @@ impl ProjectEditor {
                             }
                             self.message =
                                 t("Project opened in memory.", "Проект открыт в памяти.").into();
+                        }
+                        Ok(JobResult::Restore(session)) => {
+                            let session::Session {
+                                work,
+                                baseline,
+                                state,
+                            } = *session;
+                            self.reference_remove.clear();
+                            self.confirm_reference_remove = false;
+                            self.work = Some(Arc::new(work));
+                            self.baseline = Some(Arc::new(baseline));
+                            self.drafts = state.drafts;
+                            self.tabs = state.tabs;
+                            self.selected = state.selected;
+                            self.full = state.full;
+                            self.bundle_template = state.bundle_template;
+                            self.undo.clear();
+                            self.redo.clear();
+                            self.generation = self.generation.wrapping_add(1);
+                            self.jump = None;
+                            self.completion = false;
+                            self.designer = None;
+                            self.confirm_discard = false;
+                            self.confirm_remove = false;
+                            self.output.clear();
+                            self.message = t(
+                                "Local session restored. Undo history starts empty.",
+                                "Локальная сессия восстановлена. История отмены начинается заново.",
+                            )
+                            .into();
                         }
                         Ok(JobResult::Stage(work, selected)) => {
                             self.record_revision();
@@ -364,6 +406,32 @@ impl ProjectEditor {
                     ));
                 },
             );
+            egui::CollapsingHeader::new(t("Local session", "Локальная сессия")).show(ui, |ui| {
+                ui.label(t("A session holds both project snapshots and code drafts. Keep it private; no encryption or automatic saving.", "Сессия содержит оба снимка проекта и черновики кода. Храните локально: без шифрования и автосохранения."));
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.session_path)
+                        .hint_text(t("Session file (.vbasession)", "Файл сессии (.vbasession)"))
+                        .desired_width((ui.available_width() - 105.).max(60.)));
+                    if ui.button(t("Open file…", "Выбрать…")).clicked()
+                        && let Some(path) = rfd::FileDialog::new().add_filter("VBA session", &["vbasession"]).pick_file()
+                    { self.session_path = path.to_string_lossy().into_owned(); }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(!self.session_path.trim().is_empty() && (!unsaved || self.confirm_discard), egui::Button::new(t("Restore session", "Восстановить сессию"))).clicked() {
+                        let path = PathBuf::from(&self.session_path);
+                        self.start(move || session::open(&path).map(|s| JobResult::Restore(Box::new(s))).map_err(|e| e.to_string()));
+                    }
+                    if ui.add_enabled(self.work.is_some() && self.baseline.is_some(), egui::Button::new(t("Save new session…", "Сохранить новую сессию…"))).clicked()
+                        && let Some(path) = rfd::FileDialog::new().add_filter("VBA session", &["vbasession"]).set_file_name("project.vbasession").save_file()
+                        && let (Some(work), Some(baseline)) = (self.work.clone(), self.baseline.clone())
+                    {
+                        let state = SessionState { drafts: self.drafts.clone(), tabs: self.tabs.clone(), selected: self.selected, full: self.full, bundle_template: self.bundle_template };
+                        self.session_path = path.to_string_lossy().into_owned();
+                        let message = t("Session saved to a new local file.", "Сессия сохранена в новый локальный файл.").to_owned();
+                        self.start(move || session::save(&path, &work, &baseline, &state).map(|()| JobResult::Saved(message)).map_err(|e| e.to_string()));
+                    }
+                });
+            });
             egui::CollapsingHeader::new(t("New project", "Новый проект")).show(ui, |ui| {
                 if self.new_name.is_empty() {
                     self.new_name = "NewProject".into();
@@ -481,6 +549,47 @@ impl ProjectEditor {
                     let drafts = self.drafts.clone();
                     self.confirm_remove = false;
                     self.start(move || work.stage(&drafts, &edit).map(|w| JobResult::Stage(Arc::new(w), selected)).map_err(|e| e.to_string()));
+                }
+            });
+            if self.worker.is_some() { return; }
+            egui::CollapsingHeader::new(t("Project references", "Ссылки проекта")).show(ui, |ui| {
+                ui.label(t("Registered libraries only for add/remove; copy requires an empty target. No library installation or native resolution.", "Добавление/удаление только зарегистрированных библиотек; копирование требует пустого списка. Без установки и разрешения библиотек."));
+                egui::ScrollArea::vertical().id_salt("workspace_references").max_height(160.).show(ui, |ui| {
+                    for reference in work.references() {
+                        ui.horizontal_wrapped(|ui| {
+                            let name = reference.name.as_deref().unwrap_or("(unnamed)");
+                            ui.label(format!("{name} · {}", reference.kind));
+                            if reference.kind == "registered" && reference.name.is_some() && ui.small_button(t("Select", "Выбрать")).clicked() {
+                                self.reference_remove = name.to_owned();
+                                self.confirm_reference_remove = false;
+                            }
+                        });
+                    }
+                });
+                let mut action = None;
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(t("Add TOML reference…", "Добавить ссылку TOML…")).clicked()
+                        && let Some(path) = rfd::FileDialog::new().add_filter("Reference TOML", &["toml"]).pick_file() {
+                        action = Some(WorkspaceReferenceEdit::Add(path));
+                    }
+                    if ui.add_enabled(work.references().is_empty(), egui::Button::new(t("Copy from donor…", "Копировать из донора…"))).clicked()
+                        && let Some(path) = rfd::FileDialog::new().pick_file() {
+                        action = Some(WorkspaceReferenceEdit::Copy(path));
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("{}: {}", t("Removal target", "Удаляемая ссылка"), self.reference_remove));
+                    ui.checkbox(&mut self.confirm_reference_remove, t("Confirm removal; dependencies may break", "Подтвердить удаление; зависимости могут нарушиться"));
+                    if ui.add_enabled(!self.reference_remove.is_empty() && self.confirm_reference_remove, egui::Button::new(t("Remove registered reference", "Удалить зарегистрированную ссылку"))).clicked() {
+                        action = Some(WorkspaceReferenceEdit::Remove(self.reference_remove.clone()));
+                    }
+                });
+                if let Some(edit) = action {
+                    let drafts = self.drafts.clone();
+                    let work = work.clone();
+                    let selected = self.selected.and_then(|i| work.components().get(i)).map(|c| c.name.clone());
+                    self.confirm_reference_remove = false;
+                    self.start(move || work.stage_reference(&drafts, &edit).map(|w| JobResult::Stage(Arc::new(w), selected)).map_err(|e| e.to_string()));
                 }
             });
             if self.worker.is_some() { return; }
@@ -825,13 +934,27 @@ impl ProjectEditor {
                                 m.components.len()
                             )
                         }),
-                        3 => work.compare_with(&drafts, baseline.as_deref().ok_or_else(|| "No comparison baseline".to_owned())?).map(|r| {
+                        3 => work.compare_details(&drafts, baseline.as_deref().ok_or_else(|| "No comparison baseline".to_owned())?).map(|r| {
+                            let details = r;
+                            let r = &details.summary;
                             let status = |equal| if ru { if equal { "совпадает" } else { "различается" } } else if equal { "equal" } else { "different" };
-                            if ru {
+                            let mut report = if ru {
                                 format!("Сравнение с открытым снимком: байты — {}; код модулей — {}; ссылки — {}; потоки и метаданные — {}; логическая структура — {}. Это не проверка в VBA-хосте.", status(r.artifact_equal),status(r.modules_equal),status(r.references_equal),status(r.inventory_equal),status(r.logical_equal))
                             } else {
                                 format!("Opened snapshot comparison: bytes — {}; module sources — {}; references — {}; streams/metadata — {}; logical structure — {}. Not native host validation.", status(r.artifact_equal),status(r.modules_equal),status(r.references_equal),status(r.inventory_equal),status(r.logical_equal))
+                            };
+                            for (label, changes) in [
+                                (if ru { "Модули" } else { "Modules" }, &details.modules),
+                                (if ru { "Ссылки" } else { "References" }, &details.references),
+                                (if ru { "Потоки/хранилища" } else { "Streams/storages" }, &details.entries),
+                            ] {
+                                report.push_str(&format!("\n{label}: +{} / -{} / ~{}", changes.added.len(), changes.removed.len(), changes.modified.len()));
+                                for (prefix, items) in [("+", &changes.added), ("-", &changes.removed), ("~", &changes.modified)] {
+                                    for name in items.iter().take(8) { report.push_str(&format!("\n{prefix} {name}")); }
+                                    if items.len() > 8 { report.push_str(&format!("\n… +{}", items.len() - 8)); }
+                                }
                             }
+                            report
                         }),
                         _ => work.build(&drafts, &output).map(|r| {
                             format!(
@@ -926,6 +1049,56 @@ fn replace_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn session_restore_replaces_workspace_only_on_success() {
+        let blank = |name| {
+            Workspace::blank(name, "12345678-9abc-4def-8123-456789abcdef", 1251, true).unwrap()
+        };
+        let initial = Arc::new(blank("Existing"));
+        let mut editor = ProjectEditor {
+            work: Some(initial.clone()),
+            baseline: Some(initial),
+            ..Default::default()
+        };
+        editor.open_tab(0);
+        editor.record_revision();
+        editor.drafts.insert(0, "' old".into());
+        let ctx = egui::Context::default();
+        let (tx, rx) = mpsc::channel();
+        editor.worker = Some(rx);
+        tx.send(Err("corrupt session".into())).unwrap();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| editor.ui(ui, Language::English));
+        });
+        assert_eq!(editor.work.as_ref().unwrap().name(), "Existing");
+        assert_eq!(editor.drafts[&0], "' old");
+        assert_eq!(editor.undo.len(), 1);
+        let (tx, rx) = mpsc::channel();
+        editor.worker = Some(rx);
+        tx.send(Ok(JobResult::Restore(Box::new(session::Session {
+            work: blank("Restored"),
+            baseline: blank("Original"),
+            state: SessionState {
+                drafts: BTreeMap::from([(0, "' новый 😀".into())]),
+                tabs: vec![0],
+                selected: Some(0),
+                full: false,
+                bundle_template: true,
+            },
+        }))))
+        .unwrap();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| editor.ui(ui, Language::Russian));
+        });
+        assert_eq!(editor.work.as_ref().unwrap().name(), "Restored");
+        assert_eq!(editor.baseline.as_ref().unwrap().name(), "Original");
+        assert_eq!(editor.drafts[&0], "' новый 😀");
+        assert_eq!(editor.tabs, [0]);
+        assert_eq!(editor.selected, Some(0));
+        assert!(editor.bundle_template && !editor.full);
+        assert!(editor.undo.is_empty() && editor.redo.is_empty());
+    }
+
     #[test]
     fn history_restores_drafts_structure_and_tabs() {
         let arc = Arc::new(

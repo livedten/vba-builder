@@ -2917,6 +2917,58 @@ fn workspace_form_sessions_stage_multiple_forms_and_code_atomically() {
         everything.edit_form(second, None).unwrap().preview(),
         second_form.preview()
     );
+    let checkpoint = temp.0.join("forms.vbasession");
+    let state = vba_core::manifest::session::SessionState {
+        drafts: BTreeMap::from([(module, "' незавершённый код 😀".into())]),
+        tabs: vec![first, second, module],
+        selected: Some(second),
+        full: true,
+        bundle_template: true,
+    };
+    vba_core::manifest::session::save(&checkpoint, &everything, &w, &state).unwrap();
+    let recovered = vba_core::manifest::session::open(&checkpoint).unwrap();
+    assert_eq!(recovered.state.drafts, state.drafts);
+    assert_eq!(recovered.state.tabs, state.tabs);
+    assert_eq!(recovered.state.selected, state.selected);
+    assert!(recovered.state.full && recovered.state.bundle_template);
+    assert!(recovered.work.staged());
+    assert_eq!(
+        recovered.work.edit_form(first, None).unwrap().preview(),
+        form.preview()
+    );
+    assert_eq!(
+        recovered.work.edit_form(second, None).unwrap().preview(),
+        second_form.preview()
+    );
+    assert!(
+        recovered
+            .work
+            .compare_with(&empty, &everything)
+            .unwrap()
+            .artifact_equal
+    );
+    assert!(
+        recovered
+            .baseline
+            .compare_with(&empty, &w)
+            .unwrap()
+            .artifact_equal
+    );
+    assert!(
+        recovered
+            .work
+            .validate_drafts(&recovered.state.drafts)
+            .is_err()
+    );
+    let invalid_output = temp.0.join("invalid.swp");
+    assert!(
+        recovered
+            .work
+            .build(&recovered.state.drafts, &invalid_output)
+            .is_err()
+    );
+    assert!(!invalid_output.exists());
+    assert_eq!(fs::read(&input).unwrap(), original);
     let output = temp.0.join("new.swp");
     everything.build(&empty, &output).unwrap();
     let reopened = Workspace::open(&output).unwrap();
@@ -2999,4 +3051,119 @@ fn workspace_reopens_sources_and_checks_template_and_comparison() {
     assert!(Workspace::open_sources(&tree, None).is_err());
     assert!(Workspace::open_sources(&tree, Some(&input)).is_ok());
     assert_eq!(fs::read(&input).unwrap(), original);
+}
+
+#[test]
+fn workspace_session_integrity_and_no_overwrite() {
+    use vba_core::manifest::{
+        Workspace,
+        session::{self, SessionState},
+    };
+    let temp = Temp::new();
+    let w = Workspace::blank(
+        "Checkpoint",
+        "12345678-9abc-4def-8123-456789abcdef",
+        1251,
+        false,
+    )
+    .unwrap();
+    let out = temp.0.join("session.vbasession");
+    let mut state = SessionState {
+        tabs: vec![0],
+        selected: Some(0),
+        ..Default::default()
+    };
+    state.drafts.insert(0, "Option Explicit\n' Черновик".into());
+    session::save(&out, &w, &w, &state).unwrap();
+    let saved = fs::read(&out).unwrap();
+    assert!(session::save(&out, &w, &w, &state).is_err());
+    assert_eq!(fs::read(&out).unwrap(), saved);
+    let restored = session::open(&out).unwrap();
+    assert_eq!(restored.state.drafts, state.drafts);
+    assert!(restored.work.compare_with(&state.drafts, &w).is_ok());
+    let bad = temp.0.join("bad.vbasession");
+    for idx in [0, 8, 24, 32, 64, saved.len() - 1] {
+        let mut bytes = saved.clone();
+        bytes[idx] ^= 0x40;
+        fs::write(&bad, bytes).unwrap();
+        assert!(session::open(&bad).is_err(), "tampered offset {idx}");
+    }
+    fs::write(&bad, &saved[..saved.len() - 1]).unwrap();
+    assert!(session::open(&bad).is_err());
+    fs::write(&bad, [&saved[..], &[0]].concat()).unwrap();
+    assert!(session::open(&bad).is_err());
+    let no = temp.0.join("no.vbasession");
+    state.tabs.push(0);
+    assert!(session::save(&no, &w, &w, &state).is_err());
+    state.tabs = vec![0];
+    state.selected = Some(2);
+    assert!(session::save(&no, &w, &w, &state).is_err());
+    state.selected = Some(0);
+    state.drafts.insert(2, "wrong index".into());
+    assert!(session::save(&no, &w, &w, &state).is_err());
+    assert!(!no.exists());
+}
+
+#[test]
+fn workspace_stages_reference_edits_and_reports_named_changes() {
+    use std::collections::BTreeMap;
+    use vba_core::{manifest::Workspace, references::WorkspaceReferenceEdit};
+    let temp = Temp::new();
+    let w = Workspace::blank("Refs", "12345678-9abc-4def-8123-456789abcdef", 1251, true).unwrap();
+    let spec = temp.0.join("reference.toml");
+    fs::write(&spec, CREATE_REFERENCE.replace("[[references]]", "")).unwrap();
+    let drafts = BTreeMap::from([(0, "Option Explicit\n' Новый код".to_owned())]);
+    let edit = WorkspaceReferenceEdit::Add(spec);
+    let added = w.stage_reference(&drafts, &edit).unwrap();
+    assert!(added.staged());
+    assert_eq!(added.references().len(), 1);
+    assert!(added.components()[0].body.contains("Новый код"));
+    assert!(w.references().is_empty());
+    assert!(added.stage_reference(&BTreeMap::new(), &edit).is_err());
+    let diff = added.compare_details(&BTreeMap::new(), &w).unwrap();
+    assert!(!diff.summary.references_equal);
+    assert_eq!(diff.references.added, ["ExampleLibrary · registered"]);
+    assert_eq!(diff.modules.modified, [w.components()[0].name.clone()]);
+    assert!(!diff.entries.modified.is_empty());
+    let removed = added
+        .stage_reference(
+            &BTreeMap::new(),
+            &WorkspaceReferenceEdit::Remove("ExampleLibrary".into()),
+        )
+        .unwrap();
+    assert!(removed.references().is_empty());
+    assert_eq!(removed.components()[0].body, added.components()[0].body);
+    assert_eq!(
+        removed
+            .compare_details(&BTreeMap::new(), &added)
+            .unwrap()
+            .references
+            .removed,
+        ["ExampleLibrary · registered"]
+    );
+    assert!(
+        w.stage_reference(&BTreeMap::from([(0, "😀".into())]), &edit)
+            .is_err()
+    );
+    assert!(
+        w.stage_reference(
+            &BTreeMap::new(),
+            &WorkspaceReferenceEdit::Remove("Unknown".into())
+        )
+        .is_err()
+    );
+    let donor = temp.0.join("donor.swp");
+    added.build(&BTreeMap::new(), &donor).unwrap();
+    let copied = w
+        .stage_reference(
+            &BTreeMap::new(),
+            &WorkspaceReferenceEdit::Copy(donor.clone()),
+        )
+        .unwrap();
+    assert_eq!(copied.references().len(), 1);
+    assert!(
+        copied
+            .stage_reference(&BTreeMap::new(), &WorkspaceReferenceEdit::Copy(donor))
+            .is_err()
+    );
 }

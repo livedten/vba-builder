@@ -12,6 +12,8 @@ use std::{
     path::Path,
 };
 
+pub mod session;
+
 const MANIFEST: &str = "vba-project.toml";
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -410,6 +412,14 @@ impl Workspace {
         drafts: &BTreeMap<usize, String>,
         baseline: &Self,
     ) -> Result<crate::diagnostics::Comparison> {
+        Ok(self.compare_details(drafts, baseline)?.summary)
+    }
+
+    pub fn compare_details(
+        &self,
+        drafts: &BTreeMap<usize, String>,
+        baseline: &Self,
+    ) -> Result<crate::diagnostics::DetailedComparison> {
         let replacements = self.replacements(drafts)?;
         let (bytes, _) =
             rebuild::serialize_source_bytes(self.original.clone(), |_| Ok(replacements))?;
@@ -426,7 +436,7 @@ impl Workspace {
             fingerprint(&baseline.original),
         )?;
         let b = crate::diagnostics::snapshot_bytes(&bytes, format(self), fingerprint(&bytes))?;
-        Ok(a.compare(&b))
+        Ok(a.compare_details(&b))
     }
 
     fn from_bytes(original: Vec<u8>, staged: bool) -> Result<Self> {
@@ -562,6 +572,24 @@ impl Workspace {
             }
         };
         let (bytes, _) = crate::structure::run_bytes(baseline, action)?;
+        Self::from_bytes(bytes, true)
+    }
+
+    pub fn references(&self) -> &[crate::dir::ReferenceInfo] {
+        &self.project.directory.reference_info
+    }
+
+    /// Stage a supported reference edit and current code drafts atomically.
+    /// No environment probing or dependency resolution is performed.
+    pub fn stage_reference(
+        &self,
+        drafts: &BTreeMap<usize, String>,
+        edit: &crate::references::WorkspaceReferenceEdit,
+    ) -> Result<Self> {
+        let replacements = self.replacements(drafts)?;
+        let (base, _) =
+            rebuild::serialize_source_bytes(self.original.clone(), |_| Ok(replacements))?;
+        let bytes = crate::references::stage(base, edit)?;
         Self::from_bytes(bytes, true)
     }
 

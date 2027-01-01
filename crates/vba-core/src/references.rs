@@ -5,7 +5,10 @@ use crate::{
     create::{Reference, guid, registered_reference},
     dir, inspect_container, read_stream, rebuild,
 };
-use std::{io::Cursor, path::Path};
+use std::{
+    io::Cursor,
+    path::{Path, PathBuf},
+};
 
 enum Edit<'a> {
     Add(&'a Reference),
@@ -13,8 +16,15 @@ enum Edit<'a> {
     Copy(&'a Path),
 }
 
-fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<usize> {
-    let (base, _) = rebuild::serialize(template, |_| Ok(Default::default()))?;
+/// File inputs for the workspace use the same validated reference-edit pipeline as CLI.
+pub enum WorkspaceReferenceEdit {
+    Add(PathBuf),
+    Remove(String),
+    Copy(PathBuf),
+}
+
+fn run_bytes(original: Vec<u8>, edit: Edit<'_>) -> Result<(Vec<u8>, usize)> {
+    let (base, _) = rebuild::serialize_bytes(original, |_| Ok(Default::default()))?;
     let mut c = cfb::CompoundFile::open(Cursor::new(base.clone()))?;
     let old = inspect_container(&mut c)?;
     let path = old.storage.join("dir");
@@ -161,18 +171,34 @@ fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<usize> {
             return Err(Error::format("reference edit changed an unrelated stream"));
         }
     }
+    Ok((bytes, new_count))
+}
+
+fn run(template: &Path, output: &Path, edit: Edit<'_>) -> Result<usize> {
+    let (bytes, count) = run_bytes(rebuild::load(template, crate::MAX_FILE)?, edit)?;
     rebuild::write_output(output, &bytes)?;
-    Ok(new_count)
+    Ok(count)
 }
 
 /// TOML fields match a single [[references]] entry in a create manifest.
-pub fn add(template: &Path, spec: &Path, output: &Path) -> Result<usize> {
+fn load_spec(spec: &Path) -> Result<Reference> {
     let data = rebuild::load(spec, 1024 * 1024)?;
     let text =
         std::str::from_utf8(&data).map_err(|_| Error::format("reference TOML must be UTF-8"))?;
-    let r: Reference =
-        toml::from_str(text).map_err(|e| Error::format(format!("invalid reference TOML: {e}")))?;
-    run(template, output, Edit::Add(&r))
+    toml::from_str(text).map_err(|e| Error::format(format!("invalid reference TOML: {e}")))
+}
+
+pub(crate) fn stage(original: Vec<u8>, edit: &WorkspaceReferenceEdit) -> Result<Vec<u8>> {
+    let (bytes, _) = match edit {
+        WorkspaceReferenceEdit::Add(spec) => run_bytes(original, Edit::Add(&load_spec(spec)?)),
+        WorkspaceReferenceEdit::Remove(name) => run_bytes(original, Edit::Remove(name)),
+        WorkspaceReferenceEdit::Copy(donor) => run_bytes(original, Edit::Copy(donor)),
+    }?;
+    Ok(bytes)
+}
+
+pub fn add(template: &Path, spec: &Path, output: &Path) -> Result<usize> {
+    run(template, output, Edit::Add(&load_spec(spec)?))
 }
 
 pub fn remove(template: &Path, name: &str, output: &Path) -> Result<usize> {

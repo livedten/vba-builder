@@ -6,7 +6,7 @@ use crate::{
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::{io::Cursor, path::Path};
+use std::{collections::BTreeMap, io::Cursor, path::Path};
 
 pub(crate) fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -62,7 +62,66 @@ pub struct Comparison {
     pub inventory_equal: bool,
 }
 
+/// Names only, no source text or library paths. Groups repeated names rather
+/// than silently discarding them. Order-only changes remain visible in summary.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct NamedChanges {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub modified: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct DetailedComparison {
+    pub summary: Comparison,
+    pub modules: NamedChanges,
+    pub references: NamedChanges,
+    pub entries: NamedChanges,
+}
+
+fn named_changes<T: PartialEq>(old: &[T], new: &[T], key: impl Fn(&T) -> String) -> NamedChanges {
+    let group = |items: &[T]| {
+        let mut map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (i, item) in items.iter().enumerate() {
+            map.entry(key(item)).or_default().push(i);
+        }
+        map
+    };
+    let a = group(old);
+    let b = group(new);
+    let mut result = NamedChanges::default();
+    for (name, indices) in &a {
+        match b.get(name) {
+            None => result.removed.push(name.clone()),
+            Some(other)
+                if indices.len() != other.len()
+                    || indices.iter().zip(other).any(|(&i, &j)| old[i] != new[j]) =>
+            {
+                result.modified.push(name.clone())
+            }
+            _ => {}
+        }
+    }
+    for name in b.keys() {
+        if !a.contains_key(name) {
+            result.added.push(name.clone());
+        }
+    }
+    result
+}
+
 impl Snapshot {
+    pub fn compare_details(&self, other: &Self) -> DetailedComparison {
+        DetailedComparison {
+            summary: self.compare(other),
+            modules: named_changes(&self.modules, &other.modules, |m| m.name.clone()),
+            references: named_changes(&self.references, &other.references, |r| {
+                format!("{} · {}", r.name.as_deref().unwrap_or("(unnamed)"), r.kind)
+            }),
+            entries: named_changes(&self.entries, &other.entries, |e| e.path.clone()),
+        }
+    }
+
     /// Logical CFB comparison excludes allocation, timestamps and outer Office
     /// package parts. Stream bytes, storage classes, state bits, names and
     /// order-sensitive module/reference records are included.
