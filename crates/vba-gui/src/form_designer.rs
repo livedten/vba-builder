@@ -1754,7 +1754,15 @@ impl Designer {
                                 self.drag = Some(DragGesture::new(i, pos));
                             }
                             if let Some(gesture) = &mut self.drag {
-                                let d = resp.drag_delta() / factor;
+                                let delta = if resp.drag_started() {
+                                    ui.input(|input| {
+                                        input.pointer.press_origin().zip(input.pointer.interact_pos())
+                                    })
+                                    .map_or(resp.drag_delta(), |(start, end)| end - start)
+                                } else {
+                                    resp.drag_delta()
+                                };
+                                let d = delta / factor;
                                 let next = gesture.advance(
                                     [f64::from(d.x), f64::from(d.y)],
                                     self.snap_grid.then(|| grid_step(self.grid_pt)),
