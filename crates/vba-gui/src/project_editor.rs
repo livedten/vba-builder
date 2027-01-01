@@ -58,6 +58,8 @@ pub struct ProjectEditor {
     file_panel: bool,
     management_panel: bool,
     search_panel: bool,
+    explorer_hidden: bool,
+    explorer_width: f32,
     structure_requested: bool,
     properties_open: bool,
     ai_sidebar: bool,
@@ -915,7 +917,28 @@ impl ProjectEditor {
             ui.horizontal_top(|ui| {
                 let wide_ai = self.ai_sidebar && ui.available_width() >= 1000.;
                 let ai_width = if wide_ai { 300. } else { 0. };
-                let tree_width = (ui.available_width() * 0.25).clamp(150., 280.);
+                ui.vertical(|ui| {
+                    ui.set_width(32.);
+                    if ui.selectable_label(!self.explorer_hidden, "▤").on_hover_text(t("Explorer", "Дерево проекта")).clicked() {
+                        self.explorer_hidden = !self.explorer_hidden;
+                    }
+                    if ui.selectable_label(self.search_panel, "⌕").on_hover_text(t("Search", "Поиск")).clicked() {
+                        self.search_panel = !self.search_panel;
+                    }
+                    if ui.selectable_label(self.management_panel, "◇").on_hover_text(t("Project management", "Управление проектом")).clicked() {
+                        self.management_panel = !self.management_panel;
+                    }
+                    if ui.selectable_label(self.ai_sidebar, "✦").on_hover_text(t("AI assistant", "ИИ-ассистент")).clicked() {
+                        self.ai_sidebar = !self.ai_sidebar;
+                    }
+                    if ui.selectable_label(self.properties_open, "⚙").on_hover_text(t("Properties", "Свойства")).clicked() {
+                        self.properties_open = !self.properties_open;
+                    }
+                });
+                ui.separator();
+                if self.explorer_width <= 0. { self.explorer_width = 240.; }
+                let tree_width = self.explorer_width.clamp(150., (ui.available_width() * 0.45).max(150.));
+                if !self.explorer_hidden {
                 ui.vertical(|ui| {
                     ui.set_width(tree_width);
                     ui.strong(t("Project explorer", "Дерево проекта"));
@@ -1053,6 +1076,15 @@ impl ProjectEditor {
                     return;
                 }
                 ui.separator();
+                }
+                if !self.explorer_hidden {
+                    let handle = ui.allocate_response(egui::vec2(6., (ui.ctx().screen_rect().height() - 230.).max(240.)), egui::Sense::drag());
+                    if handle.dragged() {
+                        self.explorer_width = (self.explorer_width + ui.input(|input| input.pointer.delta().x)).clamp(150., 500.);
+                    }
+                    let handle = handle.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                    ui.painter().vline(handle.rect.center().x, handle.rect.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
+                }
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - ai_width - if wide_ai { 16. } else { 0. }).max(200.));
                     if self.tabs.len() > 1 {
