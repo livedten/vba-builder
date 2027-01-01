@@ -10,6 +10,7 @@ mod focus_model;
 mod focus_ui;
 mod form_designer;
 mod icon_asset;
+mod ide_icons;
 mod navigation;
 mod operations;
 mod project_editor;
@@ -47,3 +48,4 @@ fn main() {
         std::process::exit(1)
     }
 }
+

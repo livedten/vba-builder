@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Shared DPI-scaled outline icons for the Focus IDE activity rail, toolbar, project components, editor tabs and Problems/Output.
+- Compact UserForm Toolbox with Pointer and all 15 pictured control icons. Insertion remains enabled only for the existing verified flat-form control types; other controls are disabled with explanatory tooltips. RefEdit is Excel-specific. Escape cancels placement.
+- Added synthetic icon rendering and toolbox coverage tests; native visual and host verification pending.
+
 ## 0.9.27-alpha.1 (test prerelease)
 
 - Compact file/project menus and separate file, management and search windows.
@@ -266,3 +272,4 @@
 - Read-only inspection, validation and UTF-8 source export.
 - Synthetic multi-module tests, encoding and malformed-input tests.
 - Cross-platform CI configuration. Host-level compatibility and SWP writing remain unverified.
+

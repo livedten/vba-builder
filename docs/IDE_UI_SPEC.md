@@ -31,3 +31,8 @@ Remaining acceptance work, in priority order:
 5. Persist panel sizes, visibility and editor preferences; verify narrow windows, DPI scaling, light/dark themes and keyboard focus.
 6. Add symbol navigation and completion improvements, then consider Git integration and host-dependent debugging separately.
 7. Capture actual desktop screenshots and compare against the approved baseline; pass all CI gates before release.
+
+
+## Outline icon pass
+
+Shared egui vector primitives provide consistent 18-point icons without relying on system glyphs, with theme-adaptive strokes and semantic component colors. The two-column designer Toolbox shows Pointer plus all 15 control icons in the supplied reference. Choosing a supported control enters placement mode; Pointer or Escape cancels it. Unsupported control insertion remains disabled with an explanation, including Excel-only RefEdit. The icon pass does not extend the MS-OFORMS serializer. This is not a screenshot-based desktop acceptance result.

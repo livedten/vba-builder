@@ -1,6 +1,7 @@
 //! Focus multi-component workspace. Checkpoints are explicit local files.
 use crate::{code_editor::highlight, form_designer::Designer, navigation, operations::Language};
 use eframe::egui::{self, FontId, RichText};
+use crate::ide_icons::{self, Icon};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
@@ -18,69 +19,9 @@ use vba_core::{
     references::WorkspaceReferenceEdit,
 };
 
-// Draw icons with egui vector primitives, independent of installed fonts.
-fn activity_icon(ui: &mut egui::Ui, active: bool, kind: u8) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(32., 32.), egui::Sense::click());
-    let painter = ui.painter();
-    if active || response.hovered() {
-        painter.rect_filled(rect, 4., ui.visuals().widgets.hovered.bg_fill);
-    }
-    let color = ui.visuals().text_color();
-    let stroke = egui::Stroke::new(1.6, color);
-    let p = |x: f32, y: f32| rect.min + egui::vec2(x, y);
-    let line = |a, b| painter.line_segment([a, b], stroke);
-    match kind {
-        0 => {
-            painter.rect_stroke(
-                egui::Rect::from_min_max(p(8., 10.), p(21., 25.)),
-                1.,
-                stroke,
-                egui::StrokeKind::Inside,
-            );
-            line(p(12., 7.), p(25., 7.));
-            line(p(25., 7.), p(25., 21.));
-        }
-        1 => {
-            painter.circle_stroke(p(14., 14.), 6., stroke);
-            line(p(19., 19.), p(25., 25.));
-        }
-        2 => {
-            line(p(10., 9.), p(10., 24.));
-            line(p(10., 19.), p(23., 11.));
-            for (x, y) in [(10., 8.), (10., 25.), (24., 10.)] {
-                painter.circle_filled(p(x, y), 2.5, color);
-            }
-        }
-        3 => {
-            painter.add(egui::Shape::closed_line(
-                vec![
-                    p(16., 5.),
-                    p(19., 13.),
-                    p(27., 16.),
-                    p(19., 19.),
-                    p(16., 27.),
-                    p(13., 19.),
-                    p(5., 16.),
-                    p(13., 13.),
-                ],
-                stroke,
-            ));
-        }
-        _ => {
-            for y in [9., 16., 23.] {
-                line(p(7., y), p(25., y));
-                painter.circle_filled(p(if y == 16. { 20. } else { 12. }, y), 3., color);
-            }
-        }
-    }
-    if active {
-        painter.rect_filled(
-            egui::Rect::from_min_max(rect.min, p(2., 32.)),
-            0.,
-            ui.visuals().selection.stroke.color,
-        );
-    }
-    response
+fn activity_icon(ui: &mut egui::Ui, active: bool, icon: Icon) -> egui::Response {
+    let tint = active.then(|| ui.visuals().selection.stroke.color);
+    ide_icons::button(ui, icon, "", active, tint)
 }
 
 const LIMIT: usize = 512 * 1024;
@@ -559,10 +500,14 @@ impl ProjectEditor {
                             ui.close_menu();
                         }
                     });
-                    if ui.button(t("Build", "Сборка")).clicked() {
+                    if ide_icons::button(ui, Icon::Folder, "", false, None)
+                        .on_hover_text(t("Open project…", "Открыть проект…")).clicked() {
+                        self.file_panel = true;
+                    }
+                    if ide_icons::button(ui, Icon::Build, t("Build", "Сборка"), self.build_panel, None).clicked() {
                         self.build_panel = !self.build_panel;
                     }
-                    if ui.button(t("Search", "Поиск")).clicked() {
+                    if ide_icons::button(ui, Icon::Search, "", self.search_panel, None).on_hover_text(t("Search", "Поиск")).clicked() {
                         self.search_panel = !self.search_panel;
                     }
                 })
@@ -777,8 +722,8 @@ impl ProjectEditor {
             if self.designer.is_none() {
                 if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::F)) { self.search_panel = true; }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button(t("Validate", "Проверить")).on_hover_text("F7").clicked() || ui.input(|input| input.key_pressed(egui::Key::F7)) { action = Some(0); }
-                    if (ui.button(t("Save SWP as…", "Сохранить SWP как…")).on_hover_text("Ctrl+Shift+S").clicked() || ui.input(|input| input.modifiers.command && input.modifiers.shift && input.key_pressed(egui::Key::S))) && let Some(path) = rfd::FileDialog::new().add_filter("VBA project", &["swp"]).set_file_name("project-edited.swp").save_file() {
+                    if ide_icons::button(ui, Icon::Validate, t("Validate", "Проверить"), false, None).on_hover_text("F7").clicked() || ui.input(|input| input.key_pressed(egui::Key::F7)) { action = Some(0); }
+                    if (ide_icons::button(ui, Icon::Save, "", false, None).on_hover_text(t("Save SWP as… (Ctrl+Shift+S)", "Сохранить SWP как… (Ctrl+Shift+S)")).clicked() || ui.input(|input| input.modifiers.command && input.modifiers.shift && input.key_pressed(egui::Key::S))) && let Some(path) = rfd::FileDialog::new().add_filter("VBA project", &["swp"]).set_file_name("project-edited.swp").save_file() {
                         if path.exists() { self.message = t("Choose a new file; overwriting is disabled.", "Выберите новый файл: перезапись запрещена.").into(); }
                         else { self.output = path.to_string_lossy().into_owned(); action = Some(2); }
                     }
@@ -797,8 +742,8 @@ impl ProjectEditor {
                 }
             }
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(!designing && !self.undo.is_empty(), egui::Button::new(format!("{} ({})", t("Undo", "Отменить"), self.undo.len()))).clicked() { history_action = Some(false); }
-                if ui.add_enabled(!designing && !self.redo.is_empty(), egui::Button::new(format!("{} ({})", t("Redo", "Повторить"), self.redo.len()))).clicked() { history_action = Some(true); }
+                if ui.add_enabled_ui(!designing && !self.undo.is_empty(), |ui| ide_icons::button(ui, Icon::Undo, "", false, None)).inner.on_hover_text(format!("{} ({})", t("Undo", "Отменить"), self.undo.len())).clicked() { history_action = Some(false); }
+                if ui.add_enabled_ui(!designing && !self.redo.is_empty(), |ui| ide_icons::button(ui, Icon::Redo, "", false, None)).inner.on_hover_text(format!("{} ({})", t("Redo", "Повторить"), self.redo.len())).clicked() { history_action = Some(true); }
 
             });
             if let Some(redo) = history_action {
@@ -977,19 +922,19 @@ impl ProjectEditor {
                 let inspector_width = if inspector { 210. } else { 0. };
                 ui.vertical(|ui| {
                     ui.set_width(32.);
-                    if activity_icon(ui, !self.explorer_hidden, 0).on_hover_text(t("Explorer", "Дерево проекта")).clicked() {
+                    if activity_icon(ui, !self.explorer_hidden, Icon::Explorer).on_hover_text(t("Explorer", "Дерево проекта")).clicked() {
                         self.explorer_hidden = !self.explorer_hidden;
                     }
-                    if activity_icon(ui, self.search_panel, 1).on_hover_text(t("Search", "Поиск")).clicked() {
+                    if activity_icon(ui, self.search_panel, Icon::Search).on_hover_text(t("Search", "Поиск")).clicked() {
                         self.search_panel = !self.search_panel;
                     }
-                    if activity_icon(ui, self.management_panel, 2).on_hover_text(t("Project management", "Управление проектом")).clicked() {
+                    if activity_icon(ui, self.management_panel, Icon::Project).on_hover_text(t("Project management", "Управление проектом")).clicked() {
                         self.management_panel = !self.management_panel;
                     }
-                    if activity_icon(ui, self.ai_sidebar, 3).on_hover_text(t("AI assistant", "ИИ-ассистент")).clicked() {
+                    if activity_icon(ui, self.ai_sidebar, Icon::Ai).on_hover_text(t("AI assistant", "ИИ-ассистент")).clicked() {
                         self.ai_sidebar = !self.ai_sidebar;
                     }
-                    if activity_icon(ui, self.properties_open, 4).on_hover_text(t("Properties", "Свойства")).clicked() {
+                    if activity_icon(ui, self.properties_open, Icon::Properties).on_hover_text(t("Properties", "Свойства")).clicked() {
                         self.properties_open = !self.properties_open;
                     }
                 });
@@ -1010,7 +955,8 @@ impl ProjectEditor {
                     });
                     let explorer_filter = self.explorer_filter.trim().to_lowercase();
 
-                    ui.label(RichText::new(work.name()).strong());
+                    let tint = ui.visuals().text_color();
+                    ide_icons::label(ui, Icon::Class, work.name(), tint);
                     ui.label(format!(
                         "{}: {}",
                         t("Components", "Компоненты"),
@@ -1028,7 +974,7 @@ impl ProjectEditor {
                     }
 
                     ui.horizontal_wrapped(|ui| {
-                        if ui.small_button(t("Add component", "Добавить компонент")).clicked() {
+                        if ide_icons::button(ui, Icon::Plus, "", false, None).on_hover_text(t("Add component", "Добавить компонент")).clicked() {
                             self.component_name.clear();
                             self.structure_requested = true;
                         }
@@ -1074,8 +1020,8 @@ impl ProjectEditor {
                                             if !self.query.is_empty() {
                                                 label.push_str(&format!(" ({count})"));
                                             }
-                                            let color = match c.kind { Kind::Standard => egui::Color32::from_rgb(90, 160, 230), Kind::Class => egui::Color32::from_rgb(210, 160, 80), Kind::Form => egui::Color32::from_rgb(180, 130, 220), _ => ui.visuals().text_color() };
-                                            let response = ui.selectable_label(self.selected == Some(i), RichText::new(label).color(color));
+                                            let (icon, color) = ide_icons::component(&c.kind, ui.visuals().dark_mode);
+                                            let response = ide_icons::button(ui, icon, &label, self.selected == Some(i), Some(color)).on_hover_text(label.as_str());
                                             if response.clicked() {
                                                 select = Some(i);
                                             }
@@ -1112,7 +1058,8 @@ impl ProjectEditor {
                     egui::CollapsingHeader::new(t("References", "Ссылки"))
                         .show(ui, |ui| {
                             for reference in work.references() {
-                                ui.label(reference.name.as_deref().unwrap_or("(unnamed)"));
+                                let tint = ui.visuals().text_color();
+                                ide_icons::label(ui, Icon::Reference, reference.name.as_deref().unwrap_or("(unnamed)"), tint);
                             }
                         });
                     if let Some(i) = select {
@@ -1229,9 +1176,8 @@ impl ProjectEditor {
                                     ""
                                 }
                             );
-                            if ui
-                                .selectable_label(self.selected == Some(i), label)
-                                .clicked()
+                            let (icon, color) = ide_icons::component(&c.kind, ui.visuals().dark_mode);
+                            if ide_icons::button(ui, icon, &label, self.selected == Some(i), Some(color)).clicked()
                             {
                                 self.confirm_remove = false;
                                 self.selected = Some(i);
@@ -1515,8 +1461,8 @@ impl ProjectEditor {
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.selectable_label(self.problems_panel, t("Problems", "Проблемы")).clicked() { self.problems_panel = !self.problems_panel; self.output_panel = false; }
-                if ui.selectable_label(self.output_panel, t("Output", "Вывод")).clicked() { self.output_panel = !self.output_panel; self.problems_panel = false; }
+                if ide_icons::button(ui, Icon::Problems, t("Problems", "Проблемы"), self.problems_panel, None).clicked() { self.problems_panel = !self.problems_panel; self.output_panel = false; }
+                if ide_icons::button(ui, Icon::Output, t("Output", "Вывод"), self.output_panel, None).clicked() { self.output_panel = !self.output_panel; self.problems_panel = false; }
             });
             if self.problems_panel {
                 ui.label(t("Structural validation only; native VBA compilation is not available.", "Только структурная проверка; компиляция в VBA недоступна."));
@@ -1837,3 +1783,4 @@ mod tests {
         }
     }
 }
+

@@ -1,5 +1,5 @@
 //! Focus form geometry editor; never creates a native ActiveX control.
-use crate::operations::Language;
+use crate::{ide_icons::{self, Icon}, operations::Language};
 use eframe::egui::{self, Color32, RichText};
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -791,33 +791,48 @@ impl Designer {
         let before_canvas = snapshot(m);
         let mut record_drag = false;
         ui.horizontal_top(|ui| {
-            if self
-                .session
-                .as_ref()
-                .is_some_and(|session| session.structure_supported())
-            {
-                ui.vertical(|ui| {
-                    ui.set_width(105.);
-                    ui.strong("Toolbox");
-                    ui.add_enabled_ui(can_edit && !saving, |ui| {
-                        for kind in ToolboxControl::ALL {
-                            if ui
-                                .selectable_label(self.toolbox_kind == kind, kind.name())
-                                .clicked()
-                            {
-                                self.toolbox_kind = kind;
-                            }
-                        }
-                        if ui
-                            .selectable_label(self.placing, t("Place", "Разместить"))
-                            .clicked()
-                        {
-                            self.placing = !self.placing;
-                        }
-                    });
-                });
-                ui.separator();
+            let structure_supported = self.session.as_ref().is_some_and(|session| session.structure_supported());
+            let can_place = can_edit && !saving && structure_supported;
+            if !can_place || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                self.placing = false;
             }
+            ui.vertical(|ui| {
+                ui.set_width(76.);
+                ui.strong("Toolbox");
+                egui::Grid::new("designer_toolbox_icons").spacing([3., 3.]).show(ui, |ui| {
+                    if ide_icons::button(ui, Icon::Pointer, "", !self.placing, None)
+                        .on_hover_text(t("Pointer — select controls (Esc)", "Pointer — выделение элементов (Esc)"))
+                        .clicked() {
+                        self.placing = false;
+                    }
+                    for (index, &(icon, name, explanation)) in ide_icons::TOOLBOX.iter().enumerate() {
+                        let kind = ToolboxControl::ALL.into_iter().find(|kind| kind.name() == name);
+                        let enabled = can_place && kind.is_some();
+                        let selected = self.placing && kind == Some(self.toolbox_kind);
+                        let hint = if name == "RefEdit" {
+                            t("RefEdit — Excel only; not a standard SOLIDWORKS control", "RefEdit — только Excel; не стандартный элемент SOLIDWORKS").to_owned()
+                        } else if kind.is_none() {
+                            format!("{name} — {}", t("insertion not implemented", "вставка пока не реализована"))
+                        } else if !can_place {
+                            format!("{name} — {}", t("insertion unavailable for this form", "вставка недоступна для этой формы"))
+                        } else if lang == Language::Russian {
+                            format!("{name} — {explanation}")
+                        } else {
+                            name.to_owned()
+                        };
+                        let response = ui.add_enabled_ui(enabled, |ui| {
+                            ide_icons::button(ui, icon, "", selected, None)
+                        }).inner;
+                        if response.on_hover_text(hint.as_str()).on_disabled_hover_text(hint.as_str()).clicked()
+                            && let Some(kind) = kind {
+                            self.toolbox_kind = kind;
+                            self.placing = true;
+                        }
+                        if index % 2 == 0 { ui.end_row(); }
+                    }
+                });
+            });
+            ui.separator();
             let inspector_width = self.inspector_width.clamp(180., (ui.available_width() * 0.45).max(180.));
             egui::ScrollArea::both()
                 .max_width((ui.available_width() - inspector_width - 24.).max(100.))
@@ -1728,3 +1743,4 @@ mod tests {
         assert!(!editor.busy());
     }
 }
+
