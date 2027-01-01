@@ -3643,14 +3643,14 @@ dependencies = [
 
 [[package]]
 name = "vba-builder"
-version = "0.9.24-alpha.1"
+version = "0.9.25-alpha.1"
 dependencies = [
  "vba-core",
 ]
 
 [[package]]
 name = "vba-builder-gui"
-version = "0.9.24-alpha.1"
+version = "0.9.25-alpha.1"
 dependencies = [
  "eframe",
  "getrandom 0.3.4",
@@ -3667,7 +3667,7 @@ dependencies = [
 
 [[package]]
 name = "vba-core"
-version = "0.9.24-alpha.1"
+version = "0.9.25-alpha.1"
 dependencies = [
  "cfb",
  "encoding_rs",

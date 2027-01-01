@@ -3,6 +3,7 @@
 mod ai;
 mod ai_panel;
 mod code_editor;
+mod dev_tools;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod dialogs;
 mod focus_model;

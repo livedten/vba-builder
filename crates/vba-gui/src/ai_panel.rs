@@ -49,6 +49,7 @@ struct Reply {
 pub struct AiPanel {
     provider: Provider,
     help: HelpPanel,
+    tools: crate::dev_tools::Tools,
     key: String,
     model: String,
     base: String,
@@ -184,6 +185,7 @@ impl AiPanel {
                 self.prompt.clear();
                 self.help.reset_project();
             }
+            self.tools.clear_results();
             self.current = Some(work.clone());
             self.last_preview.clear();
             self.reply = None;
@@ -200,6 +202,7 @@ impl AiPanel {
         work: &Arc<Workspace>,
         drafts: &BTreeMap<usize, String>,
         selected: Option<usize>,
+        baseline: Option<&Workspace>,
     ) -> Option<BTreeMap<usize, String>> {
         let t = |en, ru| lang.text(en, ru);
         self.sync_project(work);
@@ -264,6 +267,9 @@ impl AiPanel {
         }
         let ai_busy = self.pending.is_some() || self.catalog_pending.is_some();
         let mut applied = None;
+        ui.add_enabled_ui(!ai_busy, |ui| {
+            self.tools.ui(ui, lang, work, drafts, selected, baseline);
+        });
         egui::CollapsingHeader::new(t("AI assistant · experimental","ИИ-помощник · экспериментальный")).show(ui,|ui|{
             ui.label(t("Text suggestions only. No macro execution, file access or automatic changes. Cloud requests can cost money and send selected source to the provider.", "Только текстовые предложения. Без запуска VBA, доступа к диску и автоизменений. Облачные запросы могут стоить денег и передают выбранный код провайдеру."));
             self.help.ui(ui,lang,!ai_busy);
@@ -318,7 +324,8 @@ impl AiPanel {
                 if let Ok((text,allowed))=&request_context {
                     let mut messages=if self.include_history && !self.proposal {self.history.clone()}else{vec![]};
                     messages.push(Message{role:"user".into(),content:text.clone()});
-                    let system=if self.proposal {format!("{SYSTEM}\n{PLAN_SYSTEM}")}else{SYSTEM.into()};
+                    let mut system=if self.proposal {format!("{SYSTEM}\n{PLAN_SYSTEM}")}else{SYSTEM.into()};
+                    if let Some(instructions)=self.tools.request_instructions(){system.push('\n');system.push_str(&instructions);}
                     let size=messages.iter().map(|m|m.content.len()).sum::<usize>().saturating_add(system.len());
                     ui.label(format!("{}: {} · {} bytes",t("Code modules","Модули кода"),allowed.len(),size));
                     let exact_preview=serde_json::to_string_pretty(&json!({"system":system,"messages":messages})).unwrap_or_default();
@@ -371,6 +378,9 @@ impl AiPanel {
                                     let after=next.get(&index).unwrap_or(&component.body);
                                     if before==after{continue}
                                     egui::CollapsingHeader::new(format!("{} · {}",component.name,t("before / after","до / после"))).show(ui,|ui|{
+                                        let mut diff=crate::dev_tools::line_diff(before,after);
+                                        ui.label(t("Line diff (- removed, + added)","Построчно (- удалено, + добавлено)"));
+                                        egui::ScrollArea::both().id_salt((index,"proposal_diff")).max_height(240.).show(ui,|ui|{ui.add(egui::TextEdit::multiline(&mut diff).interactive(false).font(egui::TextStyle::Monospace));});
                                         for (label,body) in [(t("Before","До"),before),(t("After","После"),after)] {
                                             ui.label(label);
                                             let mut body=body.clone();

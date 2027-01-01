@@ -491,7 +491,7 @@ impl ProjectEditor {
             t("changed", "изменено")
         ));
         ui.add_enabled_ui(!busy, |ui| {
-            if let Some(next) = self.ai.ui(ui, lang, &work, &self.drafts, self.selected) {
+            if let Some(next) = self.ai.ui(ui, lang, &work, &self.drafts, self.selected, self.baseline.as_deref()) {
                 self.record_revision();
                 self.drafts = next;
                 self.message = t("Reviewed AI drafts applied; rebuild and host testing required.", "Проверенные черновики ИИ применены; требуется пересборка и проверка в хосте.").into();

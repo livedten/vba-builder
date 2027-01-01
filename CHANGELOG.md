@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.25-alpha.1
+
+- Local development tools: bounded lexical scan of current drafts for missing Option Explicit, possible unresolved assignment/call targets and external constants; inventory of dotted members and a deliberately small, documented SOLIDWORKS obsolete-member advisory catalog with official source links. No type resolution, automatic replacement, host execution or claim of compilation.
+- Named host/binding/year profiles and reusable user-editable AI instructions with explicit local TOML load/create-new save and opt-in inclusion in the exact consent-gated AI request preview; no API keys stored by this library. Selected-module baseline line diff and AI proposal diff with a bounded large-input fallback.
+- Synthetic tests for analysis, library validation and diff. Native host and visual testing remain required.
+
 ## 0.9.24-alpha.1
 
 - Focus UI: viewport-sized operation menus with filter-specific popup state and visible result counts; consistent control contrast and readable navigation without missing glyphs. Identify the operation that produced the last log, preserve it when navigating, and distinguish read-only commands from new-output commands.

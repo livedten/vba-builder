@@ -17,6 +17,8 @@ Access and AutoCAD are research targets, not promised support.
 
 **Focus UI follow-up (0.9.24 alpha):** adaptive operation popup, operation-attributed log, consistent control colors, form canvas fit and prioritized preview. Native desktop and actual host acceptance remain pending.
 
+**Developer tools (0.9.25 alpha):** local bounded advisory scan, documented SOLIDWORKS obsolete-member catalog, named host profiles and reusable AI instructions, baseline and proposal line diff. Next: scope-aware parser and versioned API database, interactive validation in real VBA hosts.
+
 **Optional AI track (0.9.23 alpha):** provider-neutral text chat, explicit code scope and consent, local server support, reviewed code proposals, on-demand model discovery, opt-in versioned SOLIDWORKS topic retrieval with manual excerpt fallback. Next: live opt-in API/help interoperability, broader documentation indexing and carefully scoped external agents. AI is not evidence of native VBA compilation or host compatibility.
 
 **Current blocker:** a manually observed SOLIDWORKS rejection of a cache-stripped unchanged template. Exact-copy handling is implemented for no-change code and complete form-pair workflows; PROJECTCOOKIE and MODULECOOKIE are normalized on actual writes; a local four-variant differential SWP probe is available to isolate failure stages. Changed-source serialization, actual VBE form import and host runtime tests are still required.
