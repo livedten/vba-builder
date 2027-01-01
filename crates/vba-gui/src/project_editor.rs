@@ -518,6 +518,14 @@ impl ProjectEditor {
                 }
             }
             let mut history_action = None;
+            if !ui.ctx().wants_keyboard_input() {
+                if ui.input(|input| input.key_pressed(egui::Key::Z) && input.modifiers.command && !input.modifiers.shift) && !self.undo.is_empty() {
+                    history_action = Some(false);
+                }
+                if ui.input(|input| input.modifiers.command && (input.key_pressed(egui::Key::Y) || (input.modifiers.shift && input.key_pressed(egui::Key::Z)))) && !self.redo.is_empty() {
+                    history_action = Some(true);
+                }
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(!self.undo.is_empty(), egui::Button::new(format!("{} ({})", t("Undo", "Отменить"), self.undo.len()))).clicked() { history_action = Some(false); }
                 if ui.add_enabled(!self.redo.is_empty(), egui::Button::new(format!("{} ({})", t("Redo", "Повторить"), self.redo.len()))).clicked() { history_action = Some(true); }
@@ -720,7 +728,7 @@ impl ProjectEditor {
                                             } else {
                                                 body.matches(&self.query).count()
                                             };
-                                            let mut label = c.name.clone();
+                                            let mut label = format!("{} {}", match c.kind { Kind::Standard => "▤", Kind::Class => "◇", Kind::Form => "▣", Kind::Document => "▧", _ => "·" }, c.name);
                                             if self.drafts.contains_key(&i) {
                                                 label.push_str(" *");
                                             }
