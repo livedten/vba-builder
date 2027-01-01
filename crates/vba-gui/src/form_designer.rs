@@ -1044,6 +1044,147 @@ impl Designer {
                         }
                     }
                 });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(245.);
+                let can_save_text = !saving && requested.is_none();
+                let before_properties = snapshot(m);
+                let mut record_property = false;
+                egui::ScrollArea::vertical()
+                    .id_salt("form_property_inspector")
+                    .max_height(canvas_height(ui.ctx().screen_rect().height()))
+                    .show(ui, |ui| {
+            ui.heading(t("Properties", "Свойства"));
+            if let Some(c) = self.selected.and_then(|i| m.controls.get_mut(i)) {
+                ui.label(format!("Name: {}", c.name));
+                ui.label(format!("Type: {}", c.kind()));
+                let edit_enabled = can_edit && self.save_rx.is_none() && editable(c);
+                if let (Some(pos), Some(size)) = (c.position, c.size) {
+                    let mut values = [pos[0], pos[1], size[0], size[1]];
+                    let original = values;
+                    ui.add_enabled_ui(edit_enabled, |ui| {
+                        for (i, label) in ["Left", "Top", "Width", "Height"].into_iter().enumerate()
+                        {
+                            let mut pt = f64::from(values[i]) * 72. / 2540.;
+                            ui.horizontal(|ui| {
+                                ui.label(label);
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut pt)
+                                            .speed(0.5)
+                                            .max_decimals(2)
+                                            .suffix(" pt")
+                                            .range(if i < 2 {
+                                                -28346.0..=28346.0
+                                            } else {
+                                                0.03..=28346.0
+                                            }),
+                                    )
+                                    .changed()
+                                {
+                                    values[i] = (pt * 2540. / 72.).round() as i32;
+                                }
+                            });
+                        }
+                    });
+                    if values != original
+                        && valid_geometry([values[0], values[1]], [values[2], values[3]])
+                    {
+                        c.position = Some([values[0], values[1]]);
+                        c.size = Some([values[2], values[3]]);
+                        record_property = true;
+                        self.saved = false;
+                    }
+                    if !edit_enabled {
+                        ui.label(t("Read-only geometry", "Геометрия только для чтения"));
+                    }
+                }
+                let index = self.selected.unwrap();
+                if let Some(property) = self.session.as_ref().and_then(|s|s.text_property(index)) {
+                    let original = match property {
+                        TextProperty::Caption => c.caption.as_deref(),
+                        TextProperty::Value => c.value.as_deref(),
+                    }.unwrap_or("");
+                    if self.text_draft.as_ref().is_none_or(|(i, _)| *i != index) {
+                        self.text_draft = Some((index, original.into()));
+                    }
+                    let (_, draft) = self.text_draft.as_mut().unwrap();
+                    ui.label(match property { TextProperty::Caption=>"Caption", TextProperty::Value=>"Value" });
+                    ui.add_enabled(self.save_rx.is_none(), egui::TextEdit::singleline(draft).char_limit(1024));
+                    if ui.add_enabled(can_save_text && draft!=original,egui::Button::new(t("Apply properties in memory","Применить свойства в памяти"))).clicked(){
+                        requested=Some(WorkAction::Apply);
+                    }
+                } else {
+                    if let Some(caption) = &c.caption {
+                        ui.label(format!("Caption: {caption}"));
+                    }
+                    if let Some(value) = &c.value {
+                        ui.label(format!("Value: {value}"));
+                    }
+                    ui.label(t("Text properties are read-only", "Текстовые свойства только для чтения"));
+                }
+                if let Some((session, original))=self.session.as_ref().and_then(|s|s.style(index).map(|p|(s,p))) {
+                    if self.style_draft.as_ref().is_none_or(|(i,_)|*i!=index) {
+                        self.style_draft=Some((index,original.clone()));
+                    }
+                    let (_,draft)=self.style_draft.as_mut().unwrap();
+                    ui.separator();
+                    ui.heading(t("Appearance and tab order","Оформление и порядок перехода"));
+                    ui.add_enabled_ui(self.save_rx.is_none(),|ui| {
+                        color_property(ui,"ForeColor",&mut draft.fore_color,0,lang);
+                        color_property(ui,"BackColor",&mut draft.back_color,0xffffff,lang);
+                        if let Some(width)=&mut draft.list_width {
+                            let mut pt=f64::from(*width)*72./2540.;
+                            ui.horizontal(|ui| {
+                                ui.label("ListWidth");
+                                if ui.add(egui::DragValue::new(&mut pt).speed(1.).max_decimals(2).suffix(" pt").range(0.0..=28346.0)).changed() {
+                                    *width=(pt*2540./72.).round() as u32;
+                                }
+                            });
+                            ui.label(t("0 = automatic width","0 = автоматическая ширина"));
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("TabIndex");
+                            ui.add(egui::DragValue::new(&mut draft.tab_index).range(0..=session.preview().controls.len().saturating_sub(1) as i16));
+                        });
+                        if let Some(font)=&mut draft.font {
+                            ui.label("Font");
+                            ui.add(egui::TextEdit::singleline(&mut font.name).char_limit(128));
+                            let mut pt=f64::from(font.height_twips)/20.;
+                            ui.horizontal(|ui| {
+                                ui.label(t("Size","Размер"));
+                                if ui.add(egui::DragValue::new(&mut pt).speed(0.25).max_decimals(2).suffix(" pt").range(1.0..=72.0)).changed() {
+                                    font.height_twips=(pt*20.).round() as u32;
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                for (bit,label) in [(1,t("Bold","Жирный")),(2,t("Italic","Курсив")),(4,t("Underline","Подчёркнутый")),(8,t("Strikeout","Зачёркнутый"))] {
+                                    let mut on=font.effects&bit!=0;
+                                    if ui.checkbox(&mut on,label).changed() {
+                                        if on {font.effects|=bit;} else {font.effects&=!bit;}
+                                    }
+                                }
+                            });
+                        } else {ui.label(t("Font record is read-only","Запись шрифта только для чтения"));}
+                        ui.label(t("Approximate preview: RGB and font size only; no native font rendering.","Условный просмотр: RGB и размер шрифта; без нативного отображения шрифтов."));
+                        if ui.button(t("Reset appearance draft","Сбросить изменения оформления")).clicked() {*draft=original.clone();}
+                    });
+                    if ui.add_enabled(can_save_text && draft!=original,egui::Button::new(t("Apply appearance in memory","Применить оформление в памяти"))).clicked(){
+                        requested=Some(WorkAction::Apply);
+                    }
+                }
+                if let Some(w) = &c.detail_warning {
+                    ui.label(w);
+                }
+            } else {
+                ui.label(t("Select a control", "Выберите элемент"));
+            }
+
+                    });
+                if record_property {
+                    self.history.record(before_properties);
+                }
+            });
         });
         if record_drag {
             self.history.record(before_canvas);
@@ -1254,21 +1395,18 @@ impl Designer {
                 ));
             }
         }
-        let can_save_text = !saving && requested.is_none();
         if draft_dirty {
             ui.label(t(
                 "Apply selected changes before selecting another control, or Save all.",
                 "Примените свойства перед выбором другого элемента или сохраните всё.",
             ));
         }
-        let before_properties = snapshot(m);
-        let mut record_property = false;
-        ui.columns(2, |cols| {
-            cols[0].heading(t("Controls", "Компоненты"));
+        ui.collapsing(t("Control hierarchy", "Дерево элементов"), |ui| {
+            ui.heading(t("Controls", "Компоненты"));
             egui::ScrollArea::vertical()
                 .id_salt("form_tree")
                 .max_height(240.)
-                .show(&mut cols[0], |ui| {
+                .show(ui, |ui| {
                     for (i, c) in m.controls.iter().enumerate() {
                         ui.horizontal(|ui| {
                             if can_edit && editable(c) {
@@ -1306,131 +1444,6 @@ impl Designer {
                         });
                     }
                 });
-            cols[1].heading(t("Properties", "Свойства"));
-            if let Some(c) = self.selected.and_then(|i| m.controls.get_mut(i)) {
-                cols[1].label(format!("Name: {}", c.name));
-                cols[1].label(format!("Type: {}", c.kind()));
-                let edit_enabled = can_edit && self.save_rx.is_none() && editable(c);
-                if let (Some(pos), Some(size)) = (c.position, c.size) {
-                    let mut values = [pos[0], pos[1], size[0], size[1]];
-                    let original = values;
-                    cols[1].add_enabled_ui(edit_enabled, |ui| {
-                        for (i, label) in ["Left", "Top", "Width", "Height"].into_iter().enumerate()
-                        {
-                            let mut pt = f64::from(values[i]) * 72. / 2540.;
-                            ui.horizontal(|ui| {
-                                ui.label(label);
-                                if ui
-                                    .add(
-                                        egui::DragValue::new(&mut pt)
-                                            .speed(0.5)
-                                            .max_decimals(2)
-                                            .suffix(" pt")
-                                            .range(if i < 2 {
-                                                -28346.0..=28346.0
-                                            } else {
-                                                0.03..=28346.0
-                                            }),
-                                    )
-                                    .changed()
-                                {
-                                    values[i] = (pt * 2540. / 72.).round() as i32;
-                                }
-                            });
-                        }
-                    });
-                    if values != original
-                        && valid_geometry([values[0], values[1]], [values[2], values[3]])
-                    {
-                        c.position = Some([values[0], values[1]]);
-                        c.size = Some([values[2], values[3]]);
-                        record_property = true;
-                        self.saved = false;
-                    }
-                    if !edit_enabled {
-                        cols[1].label(t("Read-only geometry", "Геометрия только для чтения"));
-                    }
-                }
-                let index = self.selected.unwrap();
-                if let Some(property) = self.session.as_ref().and_then(|s|s.text_property(index)) {
-                    let original = match property {
-                        TextProperty::Caption => c.caption.as_deref(),
-                        TextProperty::Value => c.value.as_deref(),
-                    }.unwrap_or("");
-                    if self.text_draft.as_ref().is_none_or(|(i, _)| *i != index) {
-                        self.text_draft = Some((index, original.into()));
-                    }
-                    let (_, draft) = self.text_draft.as_mut().unwrap();
-                    cols[1].label(match property { TextProperty::Caption=>"Caption", TextProperty::Value=>"Value" });
-                    cols[1].add_enabled(self.save_rx.is_none(), egui::TextEdit::singleline(draft).char_limit(1024));
-                    if cols[1].add_enabled(can_save_text && draft!=original,egui::Button::new(t("Apply properties in memory","Применить свойства в памяти"))).clicked(){
-                        requested=Some(WorkAction::Apply);
-                    }
-                } else {
-                    if let Some(caption) = &c.caption {
-                        cols[1].label(format!("Caption: {caption}"));
-                    }
-                    if let Some(value) = &c.value {
-                        cols[1].label(format!("Value: {value}"));
-                    }
-                    cols[1].label(t("Text properties are read-only", "Текстовые свойства только для чтения"));
-                }
-                if let Some((session, original))=self.session.as_ref().and_then(|s|s.style(index).map(|p|(s,p))) {
-                    if self.style_draft.as_ref().is_none_or(|(i,_)|*i!=index) {
-                        self.style_draft=Some((index,original.clone()));
-                    }
-                    let (_,draft)=self.style_draft.as_mut().unwrap();
-                    cols[1].separator();
-                    cols[1].heading(t("Appearance and tab order","Оформление и порядок перехода"));
-                    cols[1].add_enabled_ui(self.save_rx.is_none(),|ui| {
-                        color_property(ui,"ForeColor",&mut draft.fore_color,0,lang);
-                        color_property(ui,"BackColor",&mut draft.back_color,0xffffff,lang);
-                        if let Some(width)=&mut draft.list_width {
-                            let mut pt=f64::from(*width)*72./2540.;
-                            ui.horizontal(|ui| {
-                                ui.label("ListWidth");
-                                if ui.add(egui::DragValue::new(&mut pt).speed(1.).max_decimals(2).suffix(" pt").range(0.0..=28346.0)).changed() {
-                                    *width=(pt*2540./72.).round() as u32;
-                                }
-                            });
-                            ui.label(t("0 = automatic width","0 = автоматическая ширина"));
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label("TabIndex");
-                            ui.add(egui::DragValue::new(&mut draft.tab_index).range(0..=session.preview().controls.len().saturating_sub(1) as i16));
-                        });
-                        if let Some(font)=&mut draft.font {
-                            ui.label("Font");
-                            ui.add(egui::TextEdit::singleline(&mut font.name).char_limit(128));
-                            let mut pt=f64::from(font.height_twips)/20.;
-                            ui.horizontal(|ui| {
-                                ui.label(t("Size","Размер"));
-                                if ui.add(egui::DragValue::new(&mut pt).speed(0.25).max_decimals(2).suffix(" pt").range(1.0..=72.0)).changed() {
-                                    font.height_twips=(pt*20.).round() as u32;
-                                }
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                for (bit,label) in [(1,t("Bold","Жирный")),(2,t("Italic","Курсив")),(4,t("Underline","Подчёркнутый")),(8,t("Strikeout","Зачёркнутый"))] {
-                                    let mut on=font.effects&bit!=0;
-                                    if ui.checkbox(&mut on,label).changed() {
-                                        if on {font.effects|=bit;} else {font.effects&=!bit;}
-                                    }
-                                }
-                            });
-                        } else {ui.label(t("Font record is read-only","Запись шрифта только для чтения"));}
-                        ui.label(t("Approximate preview: RGB and font size only; no native font rendering.","Условный просмотр: RGB и размер шрифта; без нативного отображения шрифтов."));
-                        if ui.button(t("Reset appearance draft","Сбросить изменения оформления")).clicked() {*draft=original.clone();}
-                    });
-                    if cols[1].add_enabled(can_save_text && draft!=original,egui::Button::new(t("Apply appearance in memory","Применить оформление в памяти"))).clicked(){
-                        requested=Some(WorkAction::Apply);
-                    }
-                }
-                if let Some(w) = &c.detail_warning {
-                    cols[1].label(w);
-                }
-            } else {
-                cols[1].label(t("Select a control", "Выберите элемент"));
-            }
         });
         if self
             .text_draft
@@ -1445,9 +1458,6 @@ impl Designer {
             .is_some_and(|(i, _)| self.selected != Some(*i))
         {
             self.style_draft = None;
-        }
-        if record_property {
-            self.history.record(before_properties);
         }
         if let (Some(action), Some(source)) = (requested, self.session.as_ref()) {
             let source = Arc::clone(source);
