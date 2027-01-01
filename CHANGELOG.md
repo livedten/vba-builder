@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.22-alpha.1
+
+- On-demand model catalog discovery (GET only, no source context), asynchronous first-page catalog with searchable model selection and manual fallback; validates IDs, filters Gemini generateContent support and Ollama cloud-tagged IDs, bounds responses and reports pagination. Perplexity preset now targets the documented Orchestrator API. Synthetic catalog and local GET tests; real account interoperability pending.
+
 ## 0.9.21-alpha.1
 
 - Experimental Focus workspace AI assistant: 13 provider presets (OpenAI GPT/ChatGPT, Gemini, Claude, DeepSeek, Grok, Mistral, Qwen, Groq, OpenRouter, Perplexity, Ollama, LM Studio, generic OpenAI-compatible), editable model IDs and session-only credentials. Explicit request preview, per-request consent, code scope, optional bounded chat history, asynchronous text-only transport and reviewed JSON code drafts with existing validation and Undo. Mock HTTP tests; live provider and host acceptance pending. See [AI integration](docs/AI.md).

@@ -59,6 +59,9 @@ pub struct AiPanel {
     history: Vec<Message>,
     current: Option<Arc<Workspace>>,
     pending: Option<mpsc::Receiver<Result<Reply, String>>>,
+    catalog_pending: Option<mpsc::Receiver<Result<ai::Catalog, String>>>,
+    catalog: ai::Catalog,
+    catalog_filter: String,
     reply: Option<Reply>,
     message: String,
 }
@@ -227,7 +230,32 @@ impl AiPanel {
                     .request_repaint_after(std::time::Duration::from_millis(150)),
             }
         }
-        let busy = self.pending.is_some();
+        if let Some(rx) = &self.catalog_pending {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.catalog_pending = None;
+                    match result {
+                        Ok(catalog) => {
+                            self.message = format!(
+                                "{}: {}",
+                                t("Models found", "Моделей найдено"),
+                                catalog.models.len()
+                            );
+                            self.catalog = catalog;
+                        }
+                        Err(e) => self.message = e,
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.catalog_pending = None;
+                    self.message = "Catalog worker disconnected".into();
+                }
+                Err(mpsc::TryRecvError::Empty) => ui
+                    .ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(150)),
+            }
+        }
+        let busy = self.pending.is_some() || self.catalog_pending.is_some();
         let mut applied = None;
         egui::CollapsingHeader::new(t("AI assistant · experimental","ИИ-помощник · экспериментальный")).show(ui,|ui|{
             ui.label(t("Text suggestions only. No macro execution, file access or automatic changes. Cloud requests can cost money and send selected source to the provider.", "Только текстовые предложения. Без запуска VBA, доступа к диску и автоизменений. Облачные запросы могут стоить денег и передают выбранный код провайдеру."));
@@ -237,14 +265,37 @@ impl AiPanel {
                     for p in Provider::ALL {ui.selectable_value(&mut self.provider,p,p.name());}
                 });
                 if old!=self.provider {
-                    self.key.clear();self.model.clear();self.base=self.provider.base().into();self.history.clear();self.reply=None;self.consent=false;
+                    self.catalog=ai::Catalog::default();self.catalog_filter.clear();self.key.clear();self.model.clear();self.base=self.provider.base().into();self.history.clear();self.reply=None;self.consent=false;
                 }
                 if self.provider.custom_base() {
                     if self.base.is_empty() {self.base=self.provider.base().into();}
-                    if ui.add(egui::TextEdit::singleline(&mut self.base).hint_text("https://server/v1")).changed(){self.key.clear();self.history.clear();self.reply=None;self.consent=false;}
+                    if ui.add(egui::TextEdit::singleline(&mut self.base).hint_text("https://server/v1")).changed(){self.catalog=ai::Catalog::default();self.catalog_filter.clear();self.key.clear();self.history.clear();self.reply=None;self.consent=false;}
                 } else {ui.label(self.provider.base());}
                 if ui.add(egui::TextEdit::singleline(&mut self.model).hint_text(self.provider.model_hint())).changed(){self.history.clear();self.reply=None;self.consent=false;}
-                if ui.add(egui::TextEdit::singleline(&mut self.key).password(true).hint_text(t("API key (session only)","API-ключ (только в памяти)"))).changed(){self.consent=false;self.history.clear();self.reply=None;}
+                if ui.add(egui::TextEdit::singleline(&mut self.key).password(true).hint_text(t("API key (session only)","API-ключ (только в памяти)"))).changed(){self.catalog=ai::Catalog::default();self.catalog_filter.clear();self.consent=false;self.history.clear();self.reply=None;}
+                if ui.add_enabled(!self.provider.key_required() || !self.key.trim().is_empty(),egui::Button::new(t("Load available models (no code sent)","Загрузить модели (без отправки кода)"))).clicked(){
+                    self.catalog=ai::Catalog::default();self.catalog_filter.clear();self.message.clear();self.consent=false;
+                    let settings=Settings{provider:self.provider,base:self.base.trim().into(),model:String::new(),key:self.key.trim().into()};
+                    let(tx,rx)=mpsc::channel();
+                    match std::thread::Builder::new().spawn(move||{let _=tx.send(ai::discover(&settings));}){
+                        Ok(_)=>self.catalog_pending=Some(rx),Err(_)=>self.message="Cannot start model catalog worker".into()
+                    }
+                }
+                if !self.catalog.models.is_empty(){
+                    ui.label(t("Catalog entries may not support chat; manual model IDs still work.","Не все модели каталога поддерживают чат; ручной ввод доступен."));
+                    if self.catalog.partial {ui.label(t("First page / up to 1000 entries.","Первая страница / до 1000 записей."));}
+                    ui.add(egui::TextEdit::singleline(&mut self.catalog_filter).hint_text(t("Filter model IDs","Поиск модели")));
+                    let filter=self.catalog_filter.to_lowercase();
+                    let mut picked=None;
+                    egui::ScrollArea::vertical().id_salt("ai_model_catalog").max_height(160.).show(ui,|ui|{
+                        for id in self.catalog.models.iter().filter(|id|id.to_lowercase().contains(&filter)){
+                            if ui.selectable_label(&self.model==id,id).clicked(){picked=Some(id.clone());}
+                        }
+                    });
+                    if let Some(id)=picked {
+                        self.model=id;self.history.clear();self.reply=None;self.consent=false;
+                    }
+                }
                 ui.label(t("Use an official API key; ChatGPT subscription is separate. Local servers may themselves forward requests; configure them for offline inference.","Нужен официальный API-ключ; подписка ChatGPT отдельная. Локальный сервер может сам передавать запросы — настройте автономный режим."));
                 ui.horizontal_wrapped(|ui|{
                     ui.selectable_value(&mut self.scope,Scope::None,t("No code","Без кода"));
@@ -290,7 +341,7 @@ impl AiPanel {
                     if !self.prompt.trim().is_empty(){ui.label(request_context.err().unwrap_or_default());}
                 }
             });
-            if busy {ui.spinner();ui.label(t("Waiting for response (up to 120 s)","Ожидание ответа (до 120 с)"));}
+            if busy {ui.spinner();ui.label(if self.catalog_pending.is_some(){t("Loading models (up to 30 s)","Загрузка моделей (до 30 с)")}else{t("Waiting for response (up to 120 s)","Ожидание ответа (до 120 с)")});}
             if !self.message.is_empty(){ui.label(&self.message);}
             if let Some(reply)=&self.reply {
                 ui.label(t("Provider response","Ответ провайдера"));

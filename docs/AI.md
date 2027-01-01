@@ -15,14 +15,14 @@ editor and serializer without configuring any provider.
 | Alibaba Qwen (International) | https://dashscope-intl.aliyuncs.com/compatible-mode/v1 | [Model Studio](https://www.alibabacloud.com/help/en/model-studio/) |
 | Groq | https://api.groq.com/openai/v1 | [Groq](https://console.groq.com/docs/) |
 | OpenRouter | https://openrouter.ai/api/v1 | [OpenRouter](https://openrouter.ai/docs/) |
-| Perplexity | https://api.perplexity.ai | [Perplexity](https://docs.perplexity.ai/) |
+| Perplexity Orchestrator | https://api.perplexity.ai/orchestrator/v1 | [Perplexity](https://docs.perplexity.ai/) |
 | Ollama | http://127.0.0.1:11434/v1 | [Ollama](https://docs.ollama.com/openai) |
 | LM Studio | http://127.0.0.1:1234/v1 | [LM Studio](https://lmstudio.ai/docs/developer/openai-compat) |
 | Custom OpenAI-compatible | User-configured HTTPS or loopback HTTP | Server-specific |
 
 1. Select the provider and enter an exact available model ID. Model access,
    supported parameters, limits, regional availability and prices vary.
-2. Enter an API key if required. The OpenAI API is separate from the ChatGPT
+2. Enter an API key if required. Optionally click **Load available models** to query the provider catalog (GET, key only, never source code) and filter/select a model ID; manual entry remains available for unsupported endpoints and partial catalogs. The first page is capped at 1000 entries and may include non-chat models. The OpenAI API is separate from the ChatGPT
    website and ChatGPT subscription; other web subscriptions may also be separate
    from API access. Free quotas are not guaranteed. Local models require an
    independently installed and configured server and model (e.g. Qwen Coder).
@@ -48,7 +48,7 @@ editor and serializer without configuring any provider.
   submitted content under its own terms; local servers may forward requests,
   so configure and verify offline inference independently.
 - Requests are bounded to 256 KiB of text context, 8192 requested output tokens
-  and a 2 MiB response limit; timeout is 120 seconds. Model-specific limits may
+  and a 2 MiB response limit; timeout is 120 seconds (30 seconds for model discovery). Model-specific limits may
   be smaller. No automatic retry or fallback sending to another service.
 - Proposed edits must target supplied editable components, have no duplicate
   targets, pass existing encoding/identity checks and match the original

@@ -58,7 +58,7 @@ impl Provider {
             Self::Qwen => "Alibaba Qwen (International)",
             Self::Groq => "Groq",
             Self::OpenRouter => "OpenRouter",
-            Self::Perplexity => "Perplexity",
+            Self::Perplexity => "Perplexity Orchestrator",
             Self::Ollama => "Ollama (local server)",
             Self::LmStudio => "LM Studio (local server)",
             Self::Compatible => "Custom OpenAI-compatible",
@@ -75,7 +75,7 @@ impl Provider {
             Self::Qwen => "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
             Self::Groq => "https://api.groq.com/openai/v1",
             Self::OpenRouter => "https://openrouter.ai/api/v1",
-            Self::Perplexity => "https://api.perplexity.ai",
+            Self::Perplexity => "https://api.perplexity.ai/orchestrator/v1",
             Self::Ollama => "http://127.0.0.1:11434/v1",
             Self::LmStudio => "http://127.0.0.1:1234/v1",
             Self::Compatible => "",
@@ -88,7 +88,7 @@ impl Provider {
             Self::DeepSeek => "Exact DeepSeek model ID",
             Self::Mistral => "mistral-small-latest",
             Self::Qwen => "qwen-plus",
-            Self::Perplexity => "sonar",
+            Self::Perplexity => "Exact Orchestrator model ID",
             Self::Ollama => "qwen2.5-coder:7b",
             _ => "Exact model ID from your provider",
         }
@@ -147,7 +147,7 @@ fn validate_base(base: &str) -> Result<bool, String> {
     Ok(local)
 }
 
-fn prepare(settings: &Settings, system: &str, messages: &[Message]) -> Result<Request, String> {
+fn endpoint_and_key(settings: &Settings) -> Result<(&str, bool), String> {
     let p = settings.provider;
     let base = if p.custom_base() {
         settings.base.trim_end_matches('/')
@@ -158,25 +158,31 @@ fn prepare(settings: &Settings, system: &str, messages: &[Message]) -> Result<Re
     if matches!(p, Provider::Ollama | Provider::LmStudio) && !local {
         return Err("Local server must use a loopback address".into());
     }
-    if settings.model.is_empty()
-        || settings.model.len() > 200
-        || !settings
-            .model
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-_.:/".contains(&c))
-        || settings.model.contains("..")
-        || (p == Provider::Gemini && settings.model.contains(['/', ':']))
-    {
-        return Err("Enter a valid exact model ID".into());
-    }
-    if p == Provider::Ollama && settings.model.to_ascii_lowercase().contains("cloud") {
-        return Err("Cloud model IDs are not allowed in the local Ollama preset".into());
-    }
     if (p.key_required() && settings.key.is_empty())
         || settings.key.len() > 4096
         || !settings.key.bytes().all(|c| c.is_ascii_graphic())
     {
         return Err("Enter a valid API key".into());
+    }
+    Ok((base, local))
+}
+fn valid_model(p: Provider, id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 200
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.:/".contains(&c))
+        && !id.contains("..")
+        && (p != Provider::Gemini || !id.contains(['/', ':']))
+        && (p != Provider::Ollama || !id.to_ascii_lowercase().contains("cloud"))
+}
+fn prepare(settings: &Settings, system: &str, messages: &[Message]) -> Result<Request, String> {
+    let p = settings.provider;
+    let (base, local) = endpoint_and_key(settings)?;
+    if !valid_model(p, &settings.model) {
+        return Err(
+            "Enter a valid exact model ID (local Ollama does not accept cloud model IDs)".into(),
+        );
     }
     if messages.is_empty()
         || messages.len() > 21
@@ -283,19 +289,106 @@ fn extract(provider: Provider, response: &Value) -> Result<String, String> {
     }
 }
 
-pub fn request(settings: &Settings, system: &str, messages: &[Message]) -> Result<String, String> {
-    let request = prepare(settings, system, messages)?;
+fn agent(local: bool, timeout: u64) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(120)))
+        .timeout_global(Some(Duration::from_secs(timeout)))
         .max_redirects(0)
         .max_redirects_will_error(true)
-        .https_only(!request.local);
-    let config = if request.local {
-        config.proxy(None)
-    } else {
-        config
-    };
-    let agent: ureq::Agent = config.build().into();
+        .https_only(!local);
+    let config = if local { config.proxy(None) } else { config };
+    config.build().into()
+}
+
+#[derive(Debug, Default)]
+pub struct Catalog {
+    pub models: Vec<String>,
+    pub partial: bool,
+}
+fn catalog_from_json(provider: Provider, body: &Value) -> Result<Catalog, String> {
+    let rows = body
+        .get(if provider == Provider::Gemini {
+            "models"
+        } else {
+            "data"
+        })
+        .and_then(Value::as_array)
+        .ok_or("Unsupported model catalog response")?;
+    let mut ids = std::collections::BTreeSet::new();
+    for row in rows {
+        let id = if provider == Provider::Gemini {
+            let can_generate = row
+                .get("supportedGenerationMethods")
+                .and_then(Value::as_array)
+                .is_some_and(|methods| {
+                    methods
+                        .iter()
+                        .any(|m| m.as_str() == Some("generateContent"))
+                });
+            if !can_generate {
+                continue;
+            }
+            row.get("name")
+                .and_then(Value::as_str)
+                .and_then(|v| v.strip_prefix("models/"))
+        } else {
+            row.get("id").and_then(Value::as_str)
+        };
+        if let Some(id) = id.filter(|id| valid_model(provider, id)) {
+            ids.insert(id.to_string());
+        }
+    }
+    let partial = ids.len() > 1000
+        || body.get("has_more").and_then(Value::as_bool) == Some(true)
+        || body
+            .get("nextPageToken")
+            .and_then(Value::as_str)
+            .is_some_and(|v| !v.is_empty());
+    Ok(Catalog {
+        models: ids.into_iter().take(1000).collect(),
+        partial,
+    })
+}
+
+/// Explicit model discovery sends credentials to the chosen endpoint, never project code.
+pub fn discover(settings: &Settings) -> Result<Catalog, String> {
+    let (base, local) = endpoint_and_key(settings)?;
+    let agent = agent(local, 30);
+    let mut req = agent.get(format!("{base}/models"));
+    match settings.provider {
+        Provider::Gemini => {
+            req = req.header("x-goog-api-key", &settings.key);
+        }
+        Provider::Claude => {
+            req = req
+                .header("x-api-key", &settings.key)
+                .header("anthropic-version", "2023-06-01");
+        }
+        _ if !settings.key.is_empty() => {
+            req = req.header("Authorization", format!("Bearer {}", settings.key));
+        }
+        _ => {}
+    }
+    let mut response = req.call().map_err(|e| match e {
+        ureq::Error::StatusCode(code) => {
+            format!("Model catalog HTTP {code}; enter a model ID manually if unsupported")
+        }
+        _ => "Model catalog request failed (connection, TLS, timeout or redirect)".into(),
+    })?;
+    if !response.status().is_success() {
+        return Err(format!("Model catalog HTTP {}", response.status().as_u16()));
+    }
+    let body: Value = response
+        .body_mut()
+        .with_config()
+        .limit(MAX_RESPONSE)
+        .read_json()
+        .map_err(|_| "Invalid or oversized model catalog")?;
+    catalog_from_json(settings.provider, &body)
+}
+
+pub fn request(settings: &Settings, system: &str, messages: &[Message]) -> Result<String, String> {
+    let request = prepare(settings, system, messages)?;
+    let agent = agent(request.local, 120);
     let mut req = agent.post(&request.url);
     for (name, value) in request.headers {
         req = req.header(name, value);
@@ -380,6 +473,67 @@ mod tests {
         let mut s = test_settings(Provider::Ollama);
         s.base = "https://other.example/v1".into();
         assert!(prepare(&s, "", &messages()).is_err());
+    }
+    #[test]
+    fn catalog_filters_and_reports_pagination() {
+        let c = catalog_from_json(
+            Provider::Gemini,
+            &json!({"models":[
+            {"name":"models/example","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/embedding","supportedGenerationMethods":["embedContent"]},
+            {"name":"models/example","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/invalid/path","supportedGenerationMethods":["generateContent"]}
+        ],"nextPageToken":"next"}),
+        )
+        .unwrap();
+        assert_eq!(c.models, ["example"]);
+        assert!(c.partial);
+        let c = catalog_from_json(
+            Provider::Ollama,
+            &json!({"data":[{"id":"local:7b"},{"id":"remote-cloud"},{"id":"bad id"}]}),
+        )
+        .unwrap();
+        assert_eq!(c.models, ["local:7b"]);
+        assert!(!c.partial);
+        assert!(catalog_from_json(Provider::OpenAi, &json!({"bad":[]})).is_err());
+    }
+    #[test]
+    fn mock_catalog_uses_get_without_project_context() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", server.local_addr().unwrap());
+        let thread = std::thread::spawn(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut data = Vec::new();
+            let mut chunk = [0; 1024];
+            while !data.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                data.extend_from_slice(&chunk[..n]);
+                assert!(data.len() < 8192);
+            }
+            let request = String::from_utf8(data).unwrap();
+            assert!(request.starts_with("GET /v1/models "));
+            assert!(request.ends_with("\r\n\r\n"));
+            assert!(!request.contains("components"));
+            let body = r#"{"data":[{"id":"model-b"},{"id":"model-a"},{"id":"model-a"}]}"#;
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+        });
+        let result = discover(&Settings {
+            base,
+            ..test_settings(Provider::Compatible)
+        })
+        .unwrap();
+        assert_eq!(result.models, ["model-a", "model-b"]);
+        thread.join().unwrap();
     }
     #[test]
     fn extract_only_text_not_tools_or_thought() {

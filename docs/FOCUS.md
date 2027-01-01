@@ -101,4 +101,4 @@ Open **Project references** to inspect names and kinds of reference records. **A
 
 ## AI assistant (0.9.21 alpha)
 
-Open the project workspace and expand AI assistant. Select a provider, exact model ID and optional/required API key, then choose a source scope and preview the request text. AI-generated code proposals can be explicitly applied to editable drafts and undone through workspace history; nothing is built or executed automatically. See [AI integration](AI.md).
+Open the project workspace and expand AI assistant. Select a provider, exact model ID (manual or on-demand catalog) and optional/required API key, then choose a source scope and preview the request text. AI-generated code proposals can be explicitly applied to editable drafts and undone through workspace history; nothing is built or executed automatically. See [AI integration](AI.md).
