@@ -817,6 +817,16 @@ impl ProjectEditor {
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - ai_width - if wide_ai { 16. } else { 0. }).max(200.));
                     let mut close = None;
+                    let mut close_others = false;
+                    let mut close_all = false;
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.small_button(t("Close others", "Закрыть остальные")).on_hover_text(t("Keep current tab and all drafts", "Оставить текущую вкладку и все черновики")).clicked() {
+                            close_others = true;
+                        }
+                        if ui.small_button(t("Close all", "Закрыть все")).on_hover_text(t("Close tabs without discarding drafts", "Закрыть вкладки без удаления черновиков")).clicked() {
+                            close_all = true;
+                        }
+                    });
                     ui.horizontal_wrapped(|ui| {
                         for &i in &self.tabs {
                             let c = &work.components()[i];
@@ -848,6 +858,12 @@ impl ProjectEditor {
                             }
                         }
                     });
+                    if close_all {
+                        self.tabs.clear();
+                        self.selected = None;
+                    } else if close_others {
+                        self.tabs.retain(|i| Some(*i) == self.selected);
+                    }
                     if let Some(i) = close {
                         self.tabs.retain(|&j| j != i);
                         if self.selected == Some(i) {
