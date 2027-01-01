@@ -58,6 +58,7 @@ pub struct ProjectEditor {
     structure_requested: bool,
     properties_open: bool,
     ai_sidebar: bool,
+    explorer_filter: String,
     input: String,
     output: String,
     work: Option<Arc<Workspace>>,
@@ -184,6 +185,7 @@ impl ProjectEditor {
                     self.worker = None;
                     match result {
                         Ok(JobResult::Open(work)) => {
+                            self.explorer_filter.clear();
                             self.reference_remove.clear();
                             self.confirm_reference_remove = false;
                             self.baseline = Some(work.clone());
@@ -694,6 +696,16 @@ impl ProjectEditor {
                 ui.vertical(|ui| {
                     ui.set_width(tree_width);
                     ui.strong(t("Project explorer", "Дерево проекта"));
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.explorer_filter)
+                            .hint_text(t("Filter components", "Фильтр компонентов"))
+                            .desired_width((ui.available_width() - 28.).max(60.)));
+                        if ui.small_button("×").on_hover_text(t("Clear filter", "Очистить фильтр")).clicked() {
+                            self.explorer_filter.clear();
+                        }
+                    });
+                    let explorer_filter = self.explorer_filter.trim().to_lowercase();
+
                     ui.label(RichText::new(work.name()).strong());
                     ui.horizontal_wrapped(|ui| {
                         if ui.small_button(t("Add component", "Добавить компонент")).clicked() {
@@ -714,7 +726,7 @@ impl ProjectEditor {
                                 (Kind::Document, t("Documents", "Документы")),
                                 (Kind::Other, t("Other", "Прочее")),
                             ] {
-                                if !work.components().iter().any(|c| c.kind == kind) {
+                                if !work.components().iter().any(|c| c.kind == kind && (explorer_filter.is_empty() || c.name.to_lowercase().contains(&explorer_filter))) {
                                     continue;
                                 }
                                 egui::CollapsingHeader::new(label)
@@ -724,7 +736,7 @@ impl ProjectEditor {
                                             .components()
                                             .iter()
                                             .enumerate()
-                                            .filter(|(_, c)| c.kind == kind)
+                                            .filter(|(_, c)| c.kind == kind && (explorer_filter.is_empty() || c.name.to_lowercase().contains(&explorer_filter)))
                                         {
                                             let body = self.drafts.get(&i).unwrap_or(&c.body);
                                             let count = if self.query.is_empty() {
