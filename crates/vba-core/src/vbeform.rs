@@ -894,6 +894,159 @@ pub fn preview_project(project: &Path, name: &str) -> Result<crate::form_preview
     preview_frame(&frame, get("f")?, get("o")?)
 }
 
+/// Read-only native container surface. Child positions are relative to the parent.
+/// No host controls are activated, and opaque/unverified subtrees are not synthesized.
+pub struct ContainerPreview {
+    pub size: [i32; 2],
+    pub caption: Option<String>,
+    pub children: Vec<ContainerChild>,
+    pub page_labels: Vec<String>,
+}
+
+pub struct ContainerChild {
+    pub control: crate::form_preview::Control,
+    pub container: Option<Box<ContainerPreview>>,
+}
+
+fn parent_storage_name(id: u32) -> String {
+    format!("i{id:02}")
+}
+
+fn load_container(
+    c: &mut Container,
+    path: &Path,
+    class: u16,
+    depth: usize,
+    budget: &mut usize,
+) -> Result<ContainerPreview> {
+    use crate::form_preview as fp;
+    if depth >= 8 || *budget == 0 {
+        return Err(Error::format("nested preview limit"));
+    }
+    *budget -= 1;
+    let expected_clsid = match class {
+        14 => "6e182020-f460-11ce-9bcd-00aa00608e01",
+        57 => "46e31370-3f7a-11ce-bed6-00aa00611080",
+        7 => CLSID,
+        _ => return Err(Error::format("unsupported parent class")),
+    };
+    let entry = c.entry(path)?;
+    if !entry.is_storage() || entry.clsid().to_string() != expected_clsid {
+        return Err(Error::format("embedded parent storage identity mismatch"));
+    }
+    let f = read_stream(c, &path.join("f"))?;
+    let o = read_stream(c, &path.join("o"))?;
+    let (size, caption) = fp::form_surface(&f)?;
+    let controls = fp::controls(&f, &o)?;
+    if controls.len() > *budget {
+        return Err(Error::format("nested control count limit"));
+    }
+    *budget -= controls.len();
+    let parents: BTreeMap<_, _> = fp::parent_sites(&f, &o)?.into_iter().collect();
+    let mut children = Vec::new();
+    let mut page_labels = Vec::new();
+    if class == 57 {
+        let tabs = fp::tab_labels(&f, &o)?;
+        let mut tabstrips = tabs.into_iter().flatten();
+        page_labels = tabstrips.next().ok_or_else(|| Error::format("MultiPage TabStrip missing"))?;
+        if tabstrips.next().is_some() {
+            return Err(Error::format("ambiguous MultiPage TabStrip"));
+        }
+        let ids = fp::multipage_ids(&read_stream(c, &path.join("x"))?, page_labels.len())?;
+        for (page, id) in ids.into_iter().enumerate() {
+            let i = parents.iter().find_map(|(&i, &v)| (v == id).then_some(i))
+                .ok_or_else(|| Error::format("MultiPage page site missing"))?;
+            let control = controls[i].clone();
+            if control.class_index != 7 {
+                return Err(Error::format("MultiPage child class mismatch"));
+            }
+            let mut container = load_container(c, &path.join(parent_storage_name(id)), 7, depth + 1, budget)?;
+            container.caption = Some(page_labels[page].clone());
+            children.push(ContainerChild { control, container: Some(Box::new(container)) });
+        }
+    } else {
+        for (i, control) in controls.into_iter().enumerate() {
+            let container = parents.get(&i).and_then(|id| {
+                load_container(c, &path.join(parent_storage_name(*id)), control.class_index, depth + 1, budget).ok().map(Box::new)
+            });
+            children.push(ContainerChild { control, container });
+        }
+    }
+    Ok(ContainerPreview { size, caption, children, page_labels })
+}
+
+fn container_previews(c: &mut Container, f: &[u8], o: &[u8]) -> Result<BTreeMap<usize, ContainerPreview>> {
+    let controls = crate::form_preview::controls(f, o)?;
+    let mut result = BTreeMap::new();
+    let mut budget = 2048usize;
+    for (index, id) in crate::form_preview::parent_sites(f, o)? {
+        let path = Path::new("/").join(parent_storage_name(id));
+        if let Ok(preview) = load_container(c, &path, controls[index].class_index, 0, &mut budget) {
+            result.insert(index, preview);
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod container_preview_tests {
+    use super::*;
+    use crate::form_preview::{self, StructureEdit, ToolboxControl};
+
+    fn parent_form(class: u16, id: u32) -> Vec<u8> {
+        let mut f = form_preview::blank_form_stream([6000, 4000]).unwrap();
+        f[8..12].copy_from_slice(&id.to_le_bytes());
+        f.truncate(f.len() - 8);
+        let mut site = Vec::new();
+        site.extend(0x1d5u32.to_le_bytes());
+        site.extend(0x80000006u32.to_le_bytes());
+        site.extend(id.to_le_bytes());
+        site.extend(0x40023u32.to_le_bytes());
+        site.extend(0u16.to_le_bytes()); // TabIndex
+        site.extend(class.to_le_bytes());
+        site.extend(b"Parent");
+        site.extend([0, 0]);
+        site.extend(200i32.to_le_bytes());
+        site.extend(300i32.to_le_bytes());
+        let mut sites = vec![0, 1, 0, 0, 0, 0];
+        sites.extend((site.len() as u16).to_le_bytes());
+        sites.extend(site);
+        f.extend(1u32.to_le_bytes());
+        f.extend((sites.len() as u32).to_le_bytes());
+        f.extend(sites);
+        f
+    }
+
+    #[test]
+    fn native_frame_preview_maps_site_id_to_storage_and_children() {
+        let f = parent_form(14, 1);
+        let blank = form_preview::blank_form_stream([3000, 2000]).unwrap();
+        let (child_f, child_o, _) = form_preview::edit_structure(
+            &blank,
+            &[],
+            &StructureEdit::Add {
+                kind: ToolboxControl::Label,
+                name: "Label1".into(),
+                position: [20, 40],
+                size: [800, 200],
+            },
+        ).unwrap();
+        let mut c = cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new())).unwrap();
+        c.create_storage("/i01").unwrap();
+        c.set_storage_clsid("/i01", "6e182020-f460-11ce-9bcd-00aa00608e01".parse().unwrap()).unwrap();
+        c.create_stream("/i01/f").unwrap().write_all(&child_f).unwrap();
+        c.create_stream("/i01/o").unwrap().write_all(&child_o).unwrap();
+        let containers = container_previews(&mut c, &f, &[]).unwrap();
+        let frame = &containers[&0];
+        assert_eq!(frame.children.len(), 1);
+        assert_eq!(frame.children[0].control.caption.as_deref(), Some("Label1"));
+        assert_eq!(frame.size, [5292, 3528]);
+        // An unrelated storage CLSID must not be interpreted as a Frame.
+        c.set_storage_clsid("/i01", CLSID.parse().unwrap()).unwrap();
+        assert!(container_previews(&mut c, &f, &[]).unwrap().is_empty());
+    }
+}
+
 /// Immutable form-pair snapshot for an editing session. The source paths are never
 /// reopened on save, so changes to the on-disk input cannot redirect staged edits.
 pub struct LayoutSession {
@@ -905,6 +1058,8 @@ pub struct LayoutSession {
     structural: bool,
     properties: Vec<Option<crate::form_preview::TextProperty>>,
     styles: Vec<Option<crate::form_preview::StyleProperties>>,
+    tab_labels: Vec<Option<Vec<String>>>,
+    containers: BTreeMap<usize, ContainerPreview>,
 }
 
 impl LayoutSession {
@@ -1015,6 +1170,8 @@ impl LayoutSession {
         } else {
             Vec::new()
         };
+        let tab_labels = crate::form_preview::tab_labels(&f, &o)?;
+        let containers = container_previews(&mut c, &f, &o)?;
         Ok(Self {
             frm,
             frx,
@@ -1024,6 +1181,8 @@ impl LayoutSession {
             structural,
             properties,
             styles,
+            tab_labels,
+            containers,
         })
     }
 
@@ -1082,6 +1241,14 @@ impl LayoutSession {
 
     pub fn preview(&self) -> &crate::form_preview::FormPreview {
         &self.preview
+    }
+
+    pub fn tab_labels(&self, index: usize) -> Option<&[String]> {
+        self.tab_labels.get(index)?.as_deref()
+    }
+
+    pub fn container(&self, index: usize) -> Option<&ContainerPreview> {
+        self.containers.get(&index)
     }
 
     /// Save a new adjacent pair in a directory that must not exist. Only persisted

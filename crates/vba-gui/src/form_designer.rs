@@ -17,7 +17,7 @@ use vba_core::{
         FormPreview, GeometryEdit, StructureEdit, StyleProperties, TextProperty, ToolboxControl,
         editable, valid_geometry,
     },
-    vbeform::LayoutSession,
+    vbeform::{ContainerPreview, LayoutSession},
 };
 
 struct Loaded {
@@ -300,12 +300,61 @@ fn next_control(
             ToolboxControl::ListBox => [2600, 1800],
             ToolboxControl::ComboBox => [2400, 500],
             ToolboxControl::CheckBox | ToolboxControl::OptionButton => [2200, 500],
-            ToolboxControl::Image => [2400, 1800],
+            ToolboxControl::Image | ToolboxControl::TabStrip => [3200, 1800],
             ToolboxControl::ScrollBar => [500, 2200],
             ToolboxControl::SpinButton => [500, 1000],
             _ => [1600, 500],
         },
     })
+}
+
+fn paint_container(painter: &egui::Painter, rect: egui::Rect, data: &ContainerPreview, factor: f32, depth: usize) {
+    if depth >= 8 || !rect.is_positive() {
+        return;
+    }
+    let p = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    p.rect_filled(rect, 2., Color32::from_rgb(225, 228, 233));
+    p.rect_stroke(rect, 2., egui::Stroke::new(1., Color32::GRAY), egui::StrokeKind::Inside);
+    let font = egui::FontId::proportional(11.);
+    let mut origin = rect.min;
+    let children = if data.page_labels.is_empty() {
+        if let Some(caption) = &data.caption {
+            p.text(rect.left_top() + egui::vec2(4., 1.), egui::Align2::LEFT_TOP, caption, font.clone(), Color32::DARK_GRAY);
+        }
+        &data.children
+    } else {
+        let mut x = rect.left();
+        for (i, label) in data.page_labels.iter().enumerate() {
+            let width = p.layout_no_wrap(label.clone(), font.clone(), Color32::DARK_GRAY).size().x + 12.;
+            let tab = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, 18.));
+            p.rect_filled(tab, 2., if i == 0 { Color32::WHITE } else { Color32::LIGHT_GRAY });
+            p.rect_stroke(tab, 2., egui::Stroke::new(1., Color32::GRAY), egui::StrokeKind::Inside);
+            p.text(tab.center(), egui::Align2::CENTER_CENTER, label, font.clone(), Color32::DARK_GRAY);
+            x += width;
+            if x >= rect.right() { break; }
+        }
+        origin.y += 18.;
+        // The first page is shown for design inspection, not as a simulated runtime selection.
+        data.children.first().and_then(|c| c.container.as_ref()).map_or(&data.children, |page| &page.children)
+    };
+    for child in children {
+        let Some(pos) = child.control.position else { continue };
+        let Some(size) = child.control.size.or_else(|| child.container.as_ref().map(|v| v.size)) else { continue };
+        let cr = egui::Rect::from_min_size(origin + egui::vec2(pos[0] as f32, pos[1] as f32) * factor,
+            egui::vec2(size[0] as f32, size[1] as f32) * factor).intersect(rect);
+        if !cr.is_positive() { continue; }
+        if let Some(container) = &child.container {
+            paint_container(&p, cr, container, factor, depth + 1);
+        } else {
+            let q = p.with_clip_rect(cr.intersect(p.clip_rect()));
+            let label = child.control.caption.as_deref().or(child.control.value.as_deref()).unwrap_or("");
+            if child.control.kind() != "Label" {
+                q.rect_filled(cr, 2., Color32::WHITE);
+                q.rect_stroke(cr, 2., egui::Stroke::new(1., Color32::GRAY), egui::StrokeKind::Inside);
+            }
+            q.text(cr.left_center() + egui::vec2(3., 0.), egui::Align2::LEFT_CENTER, label, font.clone(), Color32::DARK_GRAY);
+        }
+    }
 }
 
 pub struct Designer {
@@ -911,7 +960,11 @@ impl Designer {
                         }
                     }
                     for (i, c) in m.controls.iter_mut().enumerate() {
-                        let (Some(pos), Some(size)) = (c.position, c.size) else {
+                        let container = self.session.as_ref().and_then(|s| s.container(i));
+                        let (Some(pos), Some(size)) = (
+                            c.position,
+                            c.size.or_else(|| container.map(|data| data.size)),
+                        ) else {
                             continue;
                         };
                         if c.depth != 0 {
@@ -969,6 +1022,13 @@ impl Designer {
                                 }
                             }
                         }
+                        if let Some(container) = container {
+                            paint_container(&painter, cr, container, factor, 0);
+                            if self.selected == Some(i) {
+                                painter.rect_stroke(cr, 2., egui::Stroke::new(2., Color32::from_rgb(25, 92, 198)), egui::StrokeKind::Inside);
+                            }
+                            continue;
+                        }
                         let p = painter.with_clip_rect(cr.intersect(painter.clip_rect()));
                         let label = c.kind() == "Label";
                         let fill = match c.kind() {
@@ -1010,6 +1070,28 @@ impl Designer {
                                 ),
                                 egui::StrokeKind::Inside,
                             );
+                        }
+                        if c.kind() == "TabStrip" {
+                            if let Some(tabs) = self.session.as_ref().and_then(|s| s.tab_labels(i)) {
+                                let mut x = cr.left() + 2.;
+                                for (index, label) in tabs.iter().enumerate() {
+                                    let font = egui::FontId::proportional((12. * scale).clamp(7., 24.));
+                                    let galley = p.layout_no_wrap(label.clone(), font.clone(), Color32::DARK_GRAY);
+                                    let w = galley.size().x + 14.;
+                                    let tab = egui::Rect::from_min_size(
+                                        egui::pos2(x, cr.top() + 2.),
+                                        egui::vec2(w, (18. * scale).max(10.)),
+                                    );
+                                    p.rect_filled(tab, 2., if index == 0 { Color32::WHITE } else { Color32::LIGHT_GRAY });
+                                    p.rect_stroke(tab, 2., egui::Stroke::new(1., Color32::GRAY), egui::StrokeKind::Inside);
+                                    p.text(tab.center(), egui::Align2::CENTER_CENTER, label, font, Color32::DARK_GRAY);
+                                    x += w;
+                                    if x >= cr.right() { break; }
+                                }
+                            } else {
+                                ide_icons::paint(&p, egui::Rect::from_center_size(cr.center(), egui::Vec2::splat(22.)), Icon::TabStrip, Color32::DARK_GRAY);
+                            }
+                            continue;
                         }
                         if matches!(c.kind(), "Image" | "ScrollBar" | "SpinButton") {
                             let icon = match c.kind() {
@@ -1142,6 +1224,20 @@ impl Designer {
             handle.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
             ui.vertical(|ui| {
                 ui.set_width(inspector_width);
+                if let Some(data) = self.selected.and_then(|i| self.session.as_ref()?.container(i)) {
+                    ui.strong(t("Native container (read-only)", "Нативный контейнер (только чтение)"));
+                    ui.label(format!("{} × {} {}", data.size[0], data.size[1], "HIMETRIC"));
+                    if let Some(caption) = &data.caption { ui.label(caption); }
+                    if !data.page_labels.is_empty() {
+                        ui.label(format!("{}: {}", t("Pages", "Страницы"), data.page_labels.join(", ")));
+                    }
+                    ui.collapsing(t("Child controls", "Дочерние элементы"), |ui| {
+                        for child in &data.children {
+                            ui.label(format!("{} · {}", child.control.name, child.control.kind()));
+                        }
+                    });
+                }
+
                 let can_save_text = !saving && requested.is_none();
                 let before_properties = snapshot(m);
                 let mut record_property = false;

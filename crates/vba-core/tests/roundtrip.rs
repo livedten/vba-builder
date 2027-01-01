@@ -2567,6 +2567,43 @@ fn toolbox_size_only_controls_survive_frm_frx_reopen_and_geometry() {
 }
 
 #[test]
+fn toolbox_tabstrip_reopens_with_real_tab_labels() {
+    use vba_core::{
+        form_preview::{GeometryEdit, StructureEdit, ToolboxControl},
+        vbeform::LayoutSession,
+    };
+    let temp = Temp::new();
+    let form = LayoutSession::blank("UserForm1", "Tabs", [6000, 4000], false, 1251).unwrap();
+    let added = form
+        .stage_structure(&StructureEdit::Add {
+            kind: ToolboxControl::TabStrip,
+            name: "TabStrip1".into(),
+            position: [200, 300],
+            size: [3200, 1800],
+        })
+        .unwrap();
+    assert_eq!(added.tab_labels(0).unwrap(), ["Tab1", "Tab2"]);
+    let changed = added
+        .stage_geometry(&[GeometryEdit {
+            index: 0,
+            position: [400, 500],
+            size: [3600, 2000],
+        }])
+        .unwrap();
+    let out = temp.0.join("tabs");
+    changed.write_new(&out).unwrap();
+    let reopened = LayoutSession::from_pair(
+        &out.join("UserForm1.frm"),
+        &out.join("UserForm1.frx"),
+        1251,
+    )
+    .unwrap();
+    assert_eq!(reopened.preview(), changed.preview());
+    assert_eq!(reopened.tab_labels(0).unwrap(), ["Tab1", "Tab2"]);
+    assert_eq!(reopened.code_body().unwrap(), form.code_body().unwrap());
+}
+
+#[test]
 fn staged_form_code_preserves_attributes_resources_and_original() {
     use vba_core::vbeform::LayoutSession;
     let temp = Temp::new();

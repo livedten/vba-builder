@@ -360,6 +360,78 @@ fn size_only_mask(class: u16) -> Option<u32> {
     }
 }
 
+// MS-OFORMS 2.2.9 and 2.4.14.1. Tab arrays store byte lengths in
+// the DataBlock and character lengths inside each ArrayString.
+const TABSTRIP_LAYOUT: &[(usize, usize)] = &[
+    (0, 4), (1, 4), (2, 4), (5, 4), (6, 1), (8, 4), (9, 4),
+    (11, 4), (12, 4), (15, 4), (17, 4), (18, 4), (20, 4),
+    (21, 4), (22, 4), (23, 4), (24, 2),
+];
+
+fn tab_strings(data: &mut Read<'_>, len: u32) -> Result<Vec<String>> {
+    let len = len as usize;
+    if len > 65536 || !len.is_multiple_of(4) {
+        return Err(Error::format("invalid TabStrip string array length"));
+    }
+    let mut array = Read::new(data.take(len)?);
+    let mut result = Vec::new();
+    while array.pos < array.bytes.len() {
+        let count = array.u32()?;
+        let compressed = count & 0x80000000 != 0;
+        let chars = count & 0x7fffffff;
+        if chars > 1024 || result.len() >= 256 {
+            return Err(Error::format("TabStrip string array limit"));
+        }
+        let bytes = if compressed { count } else { chars * 2 };
+        result.push(array.string(bytes)?);
+    }
+    Ok(result)
+}
+
+fn tabstrip(bytes: &[u8]) -> Result<(usize, [i32; 2], Vec<String>)> {
+    let mut source = Read::new(bytes);
+    let mut r = source.record(0x0200)?;
+    let mask = u64::from(r.u32()?);
+    if mask >> 25 != 0
+        || mask & ((1 << 3) | (1 << 7) | (1 << 14) | (1 << 16)) != 0
+        || !has(mask, 4)
+        || !has(mask, 19)
+    {
+        return Err(Error::format("unsupported TabStrip property mask"));
+    }
+    let v = fields(&mut r, mask, TABSTRIP_LAYOUT)?;
+    let size_offset = 4 + r.pos;
+    let size = r.point()?;
+    let labels = tab_strings(&mut r, v[5])?;
+    for bit in [15, 17, 21, 23] {
+        if has(mask, bit) && tab_strings(&mut r, v[bit])?.len() != labels.len() {
+            return Err(Error::format("TabStrip array count mismatch"));
+        }
+    }
+    r.done()?;
+    if labels.is_empty()
+        || v[22] as usize > labels.len()
+        || (has(mask, 20) && (v[20] as usize) < labels.len())
+        || (has(mask, 0) && v[0] != u32::MAX && v[0] as usize >= labels.len())
+    {
+        return Err(Error::format("invalid TabStrip tab count or selection"));
+    }
+    if has(mask, 24) {
+        if v[24] != 0xffff {
+            return Err(Error::format("invalid TabStrip MouseIcon marker"));
+        }
+        picture(&mut source)?;
+    }
+    let _ = source.record(0x0200)?; // TextProps is mandatory.
+    for _ in 0..v[22] {
+        if source.u32()? & !3 != 0 {
+            return Err(Error::format("invalid TabStrip tab flags"));
+        }
+    }
+    source.done()?;
+    Ok((size_offset, size, labels))
+}
+
 fn details(c: &mut Control, bytes: &[u8]) -> Result<usize> {
     let mut offset = None;
     let mut source = Read::new(bytes);
@@ -401,6 +473,13 @@ fn details(c: &mut Control, bytes: &[u8]) -> Result<usize> {
         if has(mask, 32) {
             r.string(v[32])?;
         }
+    } else if c.class_index == 18 {
+        let (offset, size, _) = tabstrip(bytes)?;
+        if size.iter().any(|&v| v <= 0) {
+            return Err(Error::format("invalid TabStrip size"));
+        }
+        c.size = Some(size);
+        return Ok(offset);
     } else if let Some(size_mask) = size_only_mask(c.class_index) {
         if r.u32()? != size_mask {
             return Err(Error::format("non-default non-text control is read-only"));
@@ -545,6 +624,82 @@ pub(crate) fn controls(f: &[u8], o: &[u8]) -> Result<Vec<Control>> {
     Ok(layout(f, o)?.into_iter().map(|(c, _)| c).collect())
 }
 
+pub(crate) fn tab_labels(f: &[u8], o: &[u8]) -> Result<Vec<Option<Vec<String>>>> {
+    let parsed = parse_layout(f, o)?;
+    Ok(parsed.controls.iter().zip(&parsed.records).map(|((c, _), r)| {
+        (c.class_index == 18)
+            .then(|| tabstrip(&o[r.object.clone()]).ok().map(|(_, _, labels)| labels))
+            .flatten()
+    }).collect())
+}
+
+// Parent control metadata is kept separate from editable streamed controls.
+pub(crate) fn parent_sites(f: &[u8], o: &[u8]) -> Result<Vec<(usize, u32)>> {
+    let parsed = parse_layout(f, o)?;
+    Ok(parsed.controls.iter().zip(&parsed.records).enumerate().filter_map(|(i, ((c, _), r))| {
+        (c.depth == 0 && matches!(c.class_index, 7 | 14 | 57)
+            && r.meta.flags & 0x10 == 0 && r.object.is_empty())
+            .then(|| r.meta.id.filter(|id| *id != 0).map(|id| (i, id)))
+            .flatten()
+    }).collect())
+}
+
+/// Read the actual FormControl surface geometry and caption (MS-OFORMS 2.2.10).
+pub(crate) fn form_surface(f: &[u8]) -> Result<([i32; 2], Option<String>)> {
+    let mut source = Read::new(f);
+    let mut r = source.record(0x0400)?;
+    let mask = u64::from(r.u32()?);
+    if mask & !0x0fff_bfce != 0 || !has(mask, 27) {
+        return Err(Error::format("unsupported FormControl mask"));
+    }
+    let v = fields(&mut r, mask, &[
+        (1, 4), (2, 4), (3, 4), (6, 4), (7, 1), (8, 1), (9, 1),
+        (13, 4), (15, 2), (16, 1), (17, 1), (18, 4), (19, 4),
+        (20, 2), (21, 2), (22, 4), (23, 1), (25, 1), (26, 4), (27, 4),
+    ])?;
+    let size = if has(mask, 10) { r.point()? } else { [4000, 3000] };
+    for bit in [11, 12] {
+        if has(mask, bit) { r.point()?; }
+    }
+    let caption = if has(mask, 19) { Some(r.string(v[19])?) } else { None };
+    r.done()?;
+    if !valid_geometry([0, 0], size) {
+        return Err(Error::format("invalid parent surface size"));
+    }
+    Ok((size, caption))
+}
+
+/// MultiPage page IDs are in the x stream, after PageCount+1 PageProperties.
+pub(crate) fn multipage_ids(x: &[u8], count: usize) -> Result<Vec<u32>> {
+    if count == 0 || count > 256 {
+        return Err(Error::format("MultiPage count outside preview limit"));
+    }
+    let mut source = Read::new(x);
+    for _ in 0..=count {
+        let _ = source.record(0x0200)?;
+    }
+    let mut prop = source.record(0x0200)?;
+    let mask = u64::from(prop.u32()?);
+    if mask != 6 {
+        return Err(Error::format("unsupported MultiPage property mask"));
+    }
+    let v = fields(&mut prop, mask, &[(1, 4), (2, 4)])?;
+    prop.done()?;
+    if v[1] as usize != count {
+        return Err(Error::format("MultiPage page count differs from TabStrip"));
+    }
+    let mut result = Vec::new();
+    for _ in 0..count {
+        let id = source.u32()?;
+        if id == 0 || result.contains(&id) {
+            return Err(Error::format("duplicate or invalid MultiPage page ID"));
+        }
+        result.push(id);
+    }
+    source.done()?;
+    Ok(result)
+}
+
 /// Geometry values use HIMETRIC (1/100 mm). Index is zero-based in the preview.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -641,9 +796,10 @@ pub enum ToolboxControl {
     Image,
     ScrollBar,
     SpinButton,
+    TabStrip,
 }
 impl ToolboxControl {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Label,
         Self::CommandButton,
         Self::TextBox,
@@ -655,6 +811,7 @@ impl ToolboxControl {
         Self::Image,
         Self::ScrollBar,
         Self::SpinButton,
+        Self::TabStrip,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -669,6 +826,7 @@ impl ToolboxControl {
             Self::Image => "Image",
             Self::ScrollBar => "ScrollBar",
             Self::SpinButton => "SpinButton",
+            Self::TabStrip => "TabStrip",
         }
     }
     fn has_caption(self) -> bool {
@@ -695,6 +853,7 @@ impl ToolboxControl {
             Self::Image => 12,
             Self::ScrollBar => 47,
             Self::SpinButton => 16,
+            Self::TabStrip => 18,
         }
     }
 }
@@ -726,8 +885,45 @@ fn add_point(out: &mut Vec<u8>, p: [i32; 2]) {
         out.extend(v.to_le_bytes());
     }
 }
+fn tab_array(values: &[&str]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for value in values {
+        let count = if value.is_empty() { 0 } else { 0x80000000u32 | value.len() as u32 };
+        out.extend(count.to_le_bytes());
+        out.extend(value.as_bytes());
+        pad4(&mut out);
+    }
+    out
+}
+
+fn new_tabstrip(size: [i32; 2]) -> Result<Vec<u8>> {
+    let names = tab_array(&["Tab1", "Tab2"]);
+    let empty = tab_array(&["", ""]);
+    let mask = (1u32 << 0) | (1 << 4) | (1 << 5) | (1 << 15)
+        | (1 << 17) | (1 << 19) | (1 << 20) | (1 << 21)
+        | (1 << 22) | (1 << 23);
+    let mut b = Vec::new();
+    b.extend(mask.to_le_bytes());
+    for v in [0, names.len() as u32, empty.len() as u32,
+        names.len() as u32, 2, empty.len() as u32, 2, empty.len() as u32] {
+        b.extend(v.to_le_bytes());
+    }
+    add_point(&mut b, size);
+    for array in [&names, &empty, &names, &empty, &empty] {
+        b.extend(array);
+    }
+    let mut out = record_bytes(0x0200, &b)?;
+    out.extend(record_bytes(0x0200, &0u32.to_le_bytes())?);
+    out.extend(3u32.to_le_bytes());
+    out.extend(3u32.to_le_bytes());
+    Ok(out)
+}
+
 fn object_record(kind: ToolboxControl, name: &str, size: [i32; 2]) -> Result<Vec<u8>> {
     // MS-OFORMS 2.2.1/2.2.4/2.2.5/2.3.1: explicit Size, default TextProps.
+    if kind == ToolboxControl::TabStrip {
+        return new_tabstrip(size);
+    }
     let mut b = Vec::new();
     if let Some(size_mask) = size_only_mask(kind.class()) {
         // Image, ScrollBar and SpinButton have no TextProps.
@@ -837,7 +1033,7 @@ pub(crate) fn blank_form_stream(client_twips: [i32; 2]) -> Result<Vec<u8>> {
     }
     let size = client_twips.map(|v| ((i64::from(v) * 2540 + 720) / 1440) as i32);
     let mut b = Vec::new();
-    b.extend(0x08000648u32.to_le_bytes()); // ID, BooleanProperties, sizes, DrawBuffer
+    b.extend(0x08000c48u32.to_le_bytes()); // ID, BooleanProperties, DisplayedSize, LogicalSize, DrawBuffer
     b.extend(0u32.to_le_bytes()); // no used IDs
     b.extend(0x8004u32.to_le_bytes());
     b.extend(32000u32.to_le_bytes());
@@ -865,7 +1061,7 @@ fn validated_structure(f: &[u8], o: &[u8]) -> Result<ParsedLayout> {
     let mut tabs = std::collections::BTreeSet::new();
     for ((c, _), r) in parsed.controls.iter().zip(&parsed.records) {
         if !editable(c)
-            || !matches!(c.class_index, 12 | 16 | 17 | 21 | 23..=28 | 47)
+            || !matches!(c.class_index, 12 | 16..=18 | 21 | 23..=28 | 47)
             || r.meta.flags & 0x10 == 0
             || r.meta.group != 0
             || !c.name.is_ascii()
@@ -1222,7 +1418,7 @@ fn object_fields<'a>(
     c: &Control,
     object: &'a [u8],
 ) -> Result<(Read<'a>, Read<'a>, u64, [u32; 64])> {
-    if size_only_mask(c.class_index).is_some() {
+    if size_only_mask(c.class_index).is_some() || c.class_index == 18 {
         return Err(Error::format(
             "non-text control appearance editing is unavailable",
         ));
@@ -1891,6 +2087,42 @@ mod tests {
     }
 
     #[test]
+    fn blank_form_surface_has_documented_size_bits() {
+        let f = blank_form_stream([6000, 4000]).unwrap();
+        assert_eq!(u32::from_le_bytes(f[4..8].try_into().unwrap()), 0x08000c48);
+        assert_eq!(form_surface(&f).unwrap(), ([10583, 7056], None));
+    }
+
+    #[test]
+    fn multipage_page_ids_follow_the_x_stream_order() {
+        let mut x = Vec::new();
+        for _ in 0..3 {
+            x.extend(record_bytes(0x0200, &0u32.to_le_bytes()).unwrap());
+        }
+        let mut props = Vec::new();
+        for n in [6u32, 2, 10] {
+            props.extend(n.to_le_bytes());
+        }
+        x.extend(record_bytes(0x0200, &props).unwrap());
+        x.extend(15u32.to_le_bytes());
+        x.extend(12u32.to_le_bytes());
+        assert_eq!(multipage_ids(&x, 2).unwrap(), [15, 12]);
+        assert!(multipage_ids(&x, 1).is_err());
+    }
+
+    #[test]
+    fn tabstrip_has_two_real_tabs_and_rejects_bad_flags() {
+        let mut object = new_tabstrip([2400, 1600]).unwrap();
+        let (offset, size, tabs) = tabstrip(&object).unwrap();
+        assert_eq!(size, [2400, 1600]);
+        assert_eq!(tabs, ["Tab1", "Tab2"]);
+        assert_eq!(u32::from_le_bytes(object[offset..offset+4].try_into().unwrap()), 2400);
+        let last = object.len() - 1;
+        object[last] = 0xff;
+        assert!(tabstrip(&object).is_err());
+    }
+
+    #[test]
     fn toolbox_roundtrip_all_types_and_keep_records() {
         let (mut f, mut o) = structural_fixture();
         let initial = controls(&f, &o).unwrap();
@@ -1918,6 +2150,8 @@ mod tests {
             let last = p.records.last().unwrap();
             if size_only_mask(kind.class()).is_some() {
                 assert_eq!(last.object.len(), 16);
+            } else if kind == ToolboxControl::TabStrip {
+                assert_eq!(tabstrip(&no[last.object.clone()]).unwrap().2, ["Tab1", "Tab2"]);
             } else {
                 assert_eq!(
                     &no[last.object.end - 8..last.object.end],
