@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.23-alpha.1
+
+- Optional SOLIDWORKS API context in the AI panel: selected host year and binding preference, direct official topic links from validated interface/member/enum names, explicitly requested bounded HTTPS HTML retrieval with visible topic checks and manual excerpt fallback. Up to four reviewed reference excerpts with URLs and provenance in the consent-gated AI request. No API credentials, project code or prompts sent to the help site; no automatic search or host execution. Synthetic extraction/context tests; live help retrieval and native host acceptance pending.
+
 ## 0.9.22-alpha.1
 
 - On-demand model catalog discovery (GET only, no source context), asynchronous first-page catalog with searchable model selection and manual fallback; validates IDs, filters Gemini generateContent support and Ollama cloud-tagged IDs, bounds responses and reports pagination. Perplexity preset now targets the documented Orchestrator API. Synthetic catalog and local GET tests; real account interoperability pending.

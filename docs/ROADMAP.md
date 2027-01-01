@@ -15,7 +15,7 @@
 
 Access and AutoCAD are research targets, not promised support.
 
-**Optional AI track (0.9.22 alpha):** provider-neutral text chat, explicit code scope and consent, local server support, reviewed code proposals, on-demand model discovery. Next: live opt-in API interoperability, official host API documentation retrieval, and carefully scoped external agents. AI is not evidence of native VBA compilation or host compatibility.
+**Optional AI track (0.9.23 alpha):** provider-neutral text chat, explicit code scope and consent, local server support, reviewed code proposals, on-demand model discovery, opt-in versioned SOLIDWORKS topic retrieval with manual excerpt fallback. Next: live opt-in API/help interoperability, broader documentation indexing and carefully scoped external agents. AI is not evidence of native VBA compilation or host compatibility.
 
 **Current blocker:** a manually observed SOLIDWORKS rejection of a cache-stripped unchanged template. Exact-copy handling is implemented for no-change code and complete form-pair workflows; PROJECTCOOKIE and MODULECOOKIE are normalized on actual writes; a local four-variant differential SWP probe is available to isolate failure stages. Changed-source serialization, actual VBE form import and host runtime tests are still required.
 

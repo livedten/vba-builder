@@ -40,9 +40,9 @@ editor and serializer without configuring any provider.
   base or key clears previous chat data. Network requests use HTTPS except for
   loopback servers; redirects are refused. Local presets disable HTTP proxies.
 - Only selected editable VBA code bodies and their names/types, code page,
-  question and optionally recent text history are sent. No automatic file or
+  question, optionally recent text history and explicitly attached host context/reference excerpts are sent. No automatic file or
   directory access, FRX, binary macros, project paths, command execution,
-  tool calls, browsing, or direct connection to a VBA host.
+  tool calls, autonomous browsing, or direct connection to a VBA host.
 - Consent is per request and resets when its preview changes. No background
   transmission or automatic application. A provider can retain or process
   submitted content under its own terms; local servers may forward requests,
@@ -60,6 +60,34 @@ editor and serializer without configuring any provider.
   individual provider interoperability have not been verified. This is not a
   native ChatGPT client or an integration with autonomous coding agents.
 
-For SOLIDWORKS use the exact host version and check uncertain members against
-the [official SOLIDWORKS API Help](https://help.solidworks.com/). Documentation
-retrieval is not yet automated.
+## SOLIDWORKS API context (0.9.23 alpha)
+
+Enable **SOLIDWORKS API context** in the AI panel and select the installed host
+year (2018–2027; availability of individual online topics varies). Late Binding
+is the initial preference; Early Binding and unspecified are also available.
+The selected year is a request preference, not automatic host detection.
+
+Enter an exact API symbol such as `ISldWorks.OpenDoc6`, `IModelDoc2`, or
+`swDocumentTypes_e` to construct a link to the
+[official SOLIDWORKS API Help](https://help.solidworks.com/). The **Open official
+topic** link opens the browser. **Load topic text** makes one explicit HTTPS GET
+to the fixed help host, with a 30-second timeout, no redirects and a 2 MiB HTML
+limit. Only the chosen public symbol and year are in the URL, never VBA source,
+AI credentials or prompts. No JavaScript or subresources are loaded.
+
+Some pages return only a JavaScript shell, use different URL spelling or need
+interactive browsing. The application rejects responses without a matching
+visible topic heading and syntax/member text. If unavailable, open the proper
+page and paste a short excerpt manually. Each excerpt is limited to 12 KiB,
+up to four symbols per project, with URL and provenance (manual or retrieved,
+both unverified). Review the excerpts before sending; removing them or changing
+the year changes the request preview and resets consent. References are kept in
+memory and cleared on project change. The normal provider request is the only
+operation that transmits reference text to the provider, after explicit consent.
+
+HTML extraction is heuristic: it does not prove the actual document version,
+verify signatures against a local type library, support full documentation
+search, scrape a documentation corpus, or execute VBA. Cite the source URL
+and verify .NET signatures and constants against the actual VBA host. Terms of
+the source and provider apply. No real help retrieval or account tests have been
+verified; synthetic HTML and context tests cover parsing and safeguards.

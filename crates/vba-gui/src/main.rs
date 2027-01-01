@@ -12,6 +12,7 @@ mod icon_asset;
 mod navigation;
 mod operations;
 mod project_editor;
+mod sw_help;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows_ui;
 fn main() {

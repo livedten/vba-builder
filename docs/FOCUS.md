@@ -99,6 +99,6 @@ Open **Project references** to inspect names and kinds of reference records. **A
 
 **Compare with opened project** now shows counts and the first eight names for each added, removed and modified module, reference group and stream/storage category. Module and reference order differences can appear in the summary even if the named change lists are empty. This is a local metadata/source fingerprint comparison, not a source diff or compiler.
 
-## AI assistant (0.9.21 alpha)
+## AI assistant (0.9.23 alpha)
 
-Open the project workspace and expand AI assistant. Select a provider, exact model ID (manual or on-demand catalog) and optional/required API key, then choose a source scope and preview the request text. AI-generated code proposals can be explicitly applied to editable drafts and undone through workspace history; nothing is built or executed automatically. See [AI integration](AI.md).
+Open the project workspace and expand AI assistant. Select a provider, exact model ID (manual or on-demand catalog) and optional/required API key, then optionally enable SOLIDWORKS API context (host year, binding, exact topic links, reviewed retrieved or manually pasted excerpts), choose a source scope and preview the request text. AI-generated code proposals can be explicitly applied to editable drafts and undone through workspace history; nothing is built or executed automatically. See [AI integration](AI.md).
