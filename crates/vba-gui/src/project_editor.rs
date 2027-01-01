@@ -1001,7 +1001,6 @@ impl ProjectEditor {
                                     self.record_revision();
                                     self.drafts = next;
                                     self.message = t("Reviewed AI drafts applied; rebuild and host testing required.", "Проверенные черновики ИИ применены; требуется пересборка и проверка в хосте.").into();
-                                    return;
                                 }
                             });
                     });
