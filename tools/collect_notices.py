@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def notices(target: str) -> bytes:
     metadata = json.loads(subprocess.check_output([
         "cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", target
-    ], cwd=ROOT, text=True))
+    ], cwd=ROOT, encoding="utf-8"))
     resolved = {node["id"] for node in metadata["resolve"]["nodes"]}
     blocks = ["Third-party notices for the locked target " + target + ".\n"
               "Crates and bundled font resources retain their own licenses.\n"]

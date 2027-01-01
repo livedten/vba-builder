@@ -23,7 +23,7 @@ def sha(data: bytes) -> str:
 
 
 def command(*args: str) -> str:
-    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+    return subprocess.check_output(args, cwd=ROOT, encoding="utf-8").strip()
 
 
 def archive_bytes(files, windows: bool) -> bytes:
@@ -104,6 +104,7 @@ def package() -> None:
     }
     files[gui_name] = (gui, 0o755)
     files["FOCUS.md"] = ((ROOT / "docs/FOCUS.md").read_bytes(), 0o644)
+    files["AI.md"] = ((ROOT / "docs/AI.md").read_bytes(), 0o644)
     if "apple-darwin" in target:
         bundle = mac_bundle(version, binary, gui, files)
         files.update(bundle)

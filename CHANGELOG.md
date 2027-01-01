@@ -2,6 +2,8 @@
 
 ## 0.9.23-alpha.1
 
+- Packaging fix: explicitly decode Cargo metadata and command output as UTF-8 on Windows; include the AI guide in distributable archives. Regression tests cover non-ASCII metadata on an ANSI locale.
+
 - Optional SOLIDWORKS API context in the AI panel: selected host year and binding preference, direct official topic links from validated interface/member/enum names, explicitly requested bounded HTTPS HTML retrieval with visible topic checks and manual excerpt fallback. Up to four reviewed reference excerpts with URLs and provenance in the consent-gated AI request. No API credentials, project code or prompts sent to the help site; no automatic search or host execution. Synthetic extraction/context tests; live help retrieval and native host acceptance pending.
 
 ## 0.9.22-alpha.1
