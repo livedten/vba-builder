@@ -55,6 +55,7 @@ enum JobResult {
 #[derive(Default)]
 pub struct ProjectEditor {
     new_project_requested: bool,
+    structure_requested: bool,
     input: String,
     output: String,
     work: Option<Arc<Workspace>>,
@@ -520,7 +521,9 @@ impl ProjectEditor {
                 return;
             }
             if work.staged() { ui.label(t("Staged snapshot; source export includes its matching template.", "Изменённый снимок; экспорт исходников включает соответствующий шаблон.")); }
-            egui::CollapsingHeader::new(t("Project structure", "Структура проекта")).show(ui, |ui| {
+            let structure_requested = std::mem::take(&mut self.structure_requested);
+            egui::CollapsingHeader::new(t("Project structure", "Структура проекта"))
+                .open(structure_requested.then_some(true)).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(t("New component name", "Имя нового компонента"));
                     ui.add(egui::TextEdit::singleline(&mut self.component_name).desired_width(150.));
@@ -669,6 +672,13 @@ impl ProjectEditor {
                 ui.vertical(|ui| {
                     ui.set_width(tree_width);
                     ui.strong(t("Project explorer", "Дерево проекта"));
+                    ui.label(RichText::new(work.name()).strong());
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.small_button(t("Add component", "Добавить компонент")).clicked() {
+                            self.component_name.clear();
+                            self.structure_requested = true;
+                        }
+                    });
                     let mut select = None;
                     let mut design = None;
                     egui::ScrollArea::vertical()
