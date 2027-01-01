@@ -657,15 +657,20 @@ impl ProjectEditor {
                         });
                     });
             }
+            ui.horizontal_top(|ui| {
+                let tree_width = (ui.available_width() * 0.25).clamp(150., 280.);
+                ui.vertical(|ui| {
+                    ui.set_width(tree_width);
+                    ui.strong(t("Project explorer", "Дерево проекта"));
             let mut select = None;
             egui::ScrollArea::vertical()
                 .id_salt("workspace_tree")
-                .max_height(200.)
+                .max_height((ui.ctx().screen_rect().height() * 0.55).max(240.))
                 .show(ui, |ui| {
                     for (kind, label) in [
                         (Kind::Standard, t("Modules", "Модули")),
                         (Kind::Class, t("Classes", "Классы")),
-                        (Kind::Form, t("Forms (code)", "Формы (код)")),
+                        (Kind::Form, t("UserForms", "Формы")),
                         (Kind::Document, t("Documents", "Документы")),
                         (Kind::Other, t("Other", "Прочее")),
                     ] {
@@ -710,6 +715,11 @@ impl ProjectEditor {
             if let Some(i) = select {
                 self.open_tab(i);
             }
+
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
             let mut close = None;
             ui.horizontal_wrapped(|ui| {
                 for &i in &self.tabs {
@@ -815,7 +825,7 @@ impl ProjectEditor {
                             ui.label(RichText::new(numbers).font(FontId::monospace(13.)).weak());
                             let output = egui::TextEdit::multiline(&mut body)
                                 .id(id).interactive(c.editable).code_editor()
-                                .font(FontId::monospace(13.)).desired_width(600.).desired_rows(12)
+                                .font(FontId::monospace(13.)).desired_width(ui.available_width().max(200.)).desired_rows(12)
                                 .layouter(&mut layouter).show(ui);
                             if let Some(span) = &jump {
                                 let pos = output.galley.pos_from_cursor(&output.galley.from_ccursor(egui::text::CCursor::new(span.start)));
@@ -862,6 +872,9 @@ impl ProjectEditor {
                     }
                 }
             }
+
+                });
+            });
             ui.separator();
             ui.horizontal(|ui| {
                 ui.add(
