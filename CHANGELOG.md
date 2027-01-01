@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Contextual UserForm event procedure selector for the form, selected root control or selected nested child. Only documented parameterless MSForms handlers are generated; duplicates and oversized drafts are rejected. No VBA execution or compilation is implied.
+
 - Generated Frame and MultiPage pages now support staged leaf control insertion, removal, geometry, supported Caption/Value, colors, font, ListWidth and TabIndex editing. Nested TabStrip shows persisted labels and selected child highlights on the canvas. The inspector selects the design page independently of runtime state. Root-wide IDs and names are verified; nested resource edits carry through FRM/FRX and SWP staging without overwriting the source. Arbitrary native subtrees and parent deletion remain read-only pending verification.
 
 - Shared DPI-scaled outline icons for the Focus IDE activity rail, toolbar, project components, editor tabs and Problems/Output.

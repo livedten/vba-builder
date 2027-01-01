@@ -1,7 +1,7 @@
 //! Local VBA body editor. No macro execution, parsing claims or external services.
 use crate::operations::Language;
 use eframe::egui::{self, Color32, FontId, text::LayoutJob};
-use vba_core::vbeform::LayoutSession;
+use vba_core::{form_preview::Control, vbeform::LayoutSession};
 
 const LIMIT: usize = 512 * 1024;
 
@@ -13,6 +13,9 @@ pub struct CodeEditor {
     replacement: String,
     available: bool,
     message: String,
+    event_form: bool,
+    event: String,
+    event_control: Option<String>,
 }
 impl CodeEditor {
     pub fn load(&mut self, session: Option<&LayoutSession>) {
@@ -28,7 +31,13 @@ impl CodeEditor {
     pub fn dirty(&self) -> bool {
         self.available && self.draft != self.baseline
     }
-    pub fn ui(&mut self, ui: &mut egui::Ui, lang: Language, enabled: bool, button: Option<&str>) {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        lang: Language,
+        enabled: bool,
+        control: Option<&Control>,
+    ) {
         let t = |en, ru| lang.text(en, ru);
         if !self.available {
             ui.label(t(
@@ -70,33 +79,61 @@ impl CodeEditor {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                for (label, proc) in [
-                    (
-                        t("Initialize event", "Событие Initialize"),
-                        Some("UserForm_Initialize".to_owned()),
-                    ),
-                    (
-                        t("Selected button Click", "Click выбранной кнопки"),
-                        button.map(|n| format!("{n}_Click")),
-                    ),
-                ] {
-                    if ui
-                        .add_enabled(proc.is_some(), egui::Button::new(label))
-                        .clicked()
-                        && let Some(proc) = proc
-                    {
-                        match append_handler(&self.draft, &proc) {
-                            Some(next) => {
-                                self.draft = next;
-                                self.message.clear();
-                            }
-                            None => {
-                                self.message = t(
-                                    "Existing name or size limit; no change.",
-                                    "Имя уже встречается или превышен лимит; без изменений.",
-                                )
-                                .into()
-                            }
+                let control = control.filter(|c| !control_events(c.class_index).is_empty());
+                let selected_name = control.map(|c| c.name.as_str());
+                if self.event_control.as_deref() != selected_name {
+                    self.event_control = selected_name.map(str::to_owned);
+                    self.event_form = control.is_none();
+                } else if control.is_none() {
+                    self.event_form = true;
+                }
+                egui::ComboBox::from_id_salt("form_event_object")
+                    .selected_text(if self.event_form {
+                        "UserForm"
+                    } else {
+                        control.map_or("UserForm", |c| c.name.as_str())
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.event_form, true, "UserForm");
+                        if let Some(c) = control {
+                            ui.selectable_value(&mut self.event_form, false, &c.name);
+                        }
+                    });
+                let (name, events) = if self.event_form {
+                    ("UserForm", FORM_EVENTS)
+                } else {
+                    control.map_or(("UserForm", FORM_EVENTS), |c| {
+                        (c.name.as_str(), control_events(c.class_index))
+                    })
+                };
+                if !events.contains(&self.event.as_str()) {
+                    self.event = events.first().copied().unwrap_or("").into();
+                }
+                egui::ComboBox::from_id_salt("form_event_name")
+                    .selected_text(&self.event)
+                    .show_ui(ui, |ui| {
+                        for event in events {
+                            ui.selectable_value(&mut self.event, (*event).to_owned(), *event);
+                        }
+                    });
+                let procedure = format!("{name}_{}", self.event);
+                if ui
+                    .add_enabled(
+                        !self.event.is_empty(),
+                        egui::Button::new(t("Generate handler", "Создать обработчик")),
+                    )
+                    .clicked()
+                {
+                    match append_handler(&self.draft, &procedure) {
+                        Some(next) => {
+                            self.draft = next;
+                            self.message.clear();
+                        }
+                        None => {
+                            self.message = t(
+                                "Invalid or existing name or size limit; no change.",
+                                "Недопустимое или существующее имя либо превышен лимит; без изменений.",
+                            ).into();
                         }
                     }
                 }
@@ -159,8 +196,27 @@ impl CodeEditor {
     }
 }
 
+// Documented parameterless MSForms events only. In particular MultiPage/TabStrip
+// Click has an index argument and is deliberately omitted rather than guessed.
+// https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/click-event
+// https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/change-event
+const FORM_EVENTS: &[&str] = &["Initialize", "Activate", "Deactivate", "Terminate", "Click"];
+
+fn control_events(class: u16) -> &'static [&'static str] {
+    match class {
+        12 | 14 | 17 | 21 => &["Click"],
+        23 | 18 | 57 => &["Change"],
+        24..=28 => &["Change", "Click"],
+        16 => &["Change", "SpinUp", "SpinDown"],
+        47 => &["Change", "Scroll"],
+        _ => &[],
+    }
+}
+
 fn append_handler(body: &str, name: &str) -> Option<String> {
     if !name.is_ascii()
+        || name.len() > 255
+        || !name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
         || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         || body
             .to_ascii_lowercase()
@@ -250,8 +306,47 @@ mod tests {
         assert!(code.contains("Private Sub UserForm_Initialize()"));
         assert!(append_handler(&code, "userform_initialize").is_none());
         assert!(append_handler("", "bad name").is_none());
+        assert!(append_handler("", "1bad").is_none());
+        assert!(append_handler("", "").is_none());
         assert!(append_handler(&"a".repeat(LIMIT), "Button_Click").is_none());
     }
+    #[test]
+    fn catalog_offers_only_known_parameterless_events() {
+        assert_eq!(control_events(17), ["Click"]);
+        assert_eq!(control_events(23), ["Change"]);
+        assert_eq!(control_events(57), ["Change"]);
+        assert_eq!(control_events(18), ["Change"]);
+        assert!(control_events(16).contains(&"SpinDown"));
+        assert!(control_events(47).contains(&"Scroll"));
+        assert!(control_events(0x7fff).is_empty());
+        for event in control_events(16) {
+            assert!(append_handler("Option Explicit", &format!("SpinButton1_{event}")).is_some());
+        }
+    }
+    #[test]
+    fn event_picker_follows_selected_control() {
+        let session = LayoutSession::blank("Demo", "Demo", [6000, 4000], false, 1251).unwrap()
+            .stage_structure(&vba_core::form_preview::StructureEdit::Add {
+                kind: vba_core::form_preview::ToolboxControl::TextBox,
+                name: "TextBox1".into(),
+                position: [100, 100],
+                size: [1000, 400],
+            }).unwrap();
+        let mut editor = CodeEditor::default();
+        editor.load(Some(&session));
+        let ctx = egui::Context::default();
+        let frame = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                editor.ui(ui, Language::English, true, session.preview().controls.first());
+            });
+        });
+        assert!(!frame.shapes.is_empty());
+        assert_eq!(editor.event_control.as_deref(), Some("TextBox1"));
+        assert!(!editor.event_form);
+        assert_eq!(editor.event, "Change");
+        assert!(!editor.dirty());
+    }
+
     #[test]
     fn highlighting_preserves_every_character() {
         let text = "Private Sub X()\n  MsgBox \"Привет\" 'comment\nEnd Sub\n";

@@ -29,3 +29,5 @@ See [native host compatibility and acceptance](COMPATIBILITY.md). Local acceptan
 ### IDE icon acceptance
 
 The shared outline icon pass covers the activity rail, workspace commands, component rows, tabs, bottom panels and the Toolbox catalog. Fourteen root control insertion types are implemented (Label, CommandButton, TextBox, ComboBox, CheckBox, ListBox, OptionButton, ToggleButton, default Image, ScrollBar, SpinButton, TabStrip, empty Frame and two-page MultiPage). The latter two have guarded resource creation and flat leaf editing (add/remove, geometry, Caption/Value, supported color/font/ListWidth/TabIndex) for recognized generated containers, not arbitrary topology editing. Remaining work: desktop screenshot comparison in both themes and DPI scales, picture/range properties, nested drag-and-drop, parent container removal and editing, additional child properties, and live host validation. RefEdit remains Excel-specific.
+
+The form source editor offers a bounded documented parameterless event catalog for the form and selected controls; parameterized events and native host compilation remain pending.

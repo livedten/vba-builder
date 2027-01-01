@@ -1777,7 +1777,8 @@ impl LayoutSession {
             return Err(Error::format("nested edit verification failed"));
         }
         if matches!(edit, NestedEdit::Style { index, style }
-            if after.children.get(*index).and_then(|c| c.style.as_ref()) != Some(style)) {
+            if after.children.get(*index).and_then(|c| c.style.as_ref()) != Some(style))
+        {
             return Err(Error::format("nested style verification failed"));
         }
         Ok(stage)

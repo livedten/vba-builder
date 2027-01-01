@@ -2755,8 +2755,16 @@ fn toolbox_nested_leaf_edits_are_isolated_and_survive_reopening() {
             .name,
         "CommandButton1"
     );
-    let session = session.stage_nested(frame, &NestedEdit::Structure(add(ToolboxControl::TabStrip, "TabStrip1"))).unwrap();
-    let mut style = session.nested_surface(frame).unwrap().children[0].style.clone().unwrap();
+    let session = session
+        .stage_nested(
+            frame,
+            &NestedEdit::Structure(add(ToolboxControl::TabStrip, "TabStrip1")),
+        )
+        .unwrap();
+    let mut style = session.nested_surface(frame).unwrap().children[0]
+        .style
+        .clone()
+        .unwrap();
     style.fore_color = Some(0x0000ff);
     style.back_color = Some(0xffffff);
     style.tab_index = 1;
@@ -2764,9 +2772,28 @@ fn toolbox_nested_leaf_edits_are_isolated_and_survive_reopening() {
     font.name = "Segoe UI".into();
     font.height_twips = 180;
     font.effects = 1;
-    let session = session.stage_nested(frame, &NestedEdit::Style { index: 0, style: style.clone() }).unwrap();
-    assert_eq!(session.nested_surface(frame).unwrap().children[0].style.as_ref(), Some(&style));
-    assert_eq!(session.nested_surface(frame).unwrap().children[1].tab_labels.as_deref().unwrap(), ["Tab1", "Tab2"]);
+    let session = session
+        .stage_nested(
+            frame,
+            &NestedEdit::Style {
+                index: 0,
+                style: style.clone(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        session.nested_surface(frame).unwrap().children[0]
+            .style
+            .as_ref(),
+        Some(&style)
+    );
+    assert_eq!(
+        session.nested_surface(frame).unwrap().children[1]
+            .tab_labels
+            .as_deref()
+            .unwrap(),
+        ["Tab1", "Tab2"]
+    );
     let out = temp.0.join("nested");
     session.write_new(&out).unwrap();
     let reopened =
@@ -3323,9 +3350,14 @@ fn workspace_form_sessions_stage_multiple_forms_and_code_atomically() {
             },
         )
         .unwrap();
-    let mut style = edited.nested_surface(target).unwrap().children[0].style.clone().unwrap();
+    let mut style = edited.nested_surface(target).unwrap().children[0]
+        .style
+        .clone()
+        .unwrap();
     style.fore_color = Some(0x00ff00);
-    let edited = edited.stage_nested(target, &NestedEdit::Style { index: 0, style }).unwrap();
+    let edited = edited
+        .stage_nested(target, &NestedEdit::Style { index: 0, style })
+        .unwrap();
     let staged = staged.stage_form(first, &edited, &empty).unwrap();
     assert_eq!(
         staged
