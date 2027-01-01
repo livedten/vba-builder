@@ -773,6 +773,17 @@ impl ProjectEditor {
                     return;
                 }
             }
+            let mut action = None;
+            if self.designer.is_none() {
+                if ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::F)) { self.search_panel = true; }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(t("Validate", "Проверить")).on_hover_text("F7").clicked() || ui.input(|input| input.key_pressed(egui::Key::F7)) { action = Some(0); }
+                    if (ui.button(t("Save SWP as…", "Сохранить SWP как…")).on_hover_text("Ctrl+Shift+S").clicked() || ui.input(|input| input.modifiers.command && input.modifiers.shift && input.key_pressed(egui::Key::S))) && let Some(path) = rfd::FileDialog::new().add_filter("VBA project", &["swp"]).set_file_name("project-edited.swp").save_file() {
+                        if path.exists() { self.message = t("Choose a new file; overwriting is disabled.", "Выберите новый файл: перезапись запрещена.").into(); }
+                        else { self.output = path.to_string_lossy().into_owned(); action = Some(2); }
+                    }
+                });
+            }
             let mut history_action = None;
             let designing = self.designer.is_some();
             if !designing && !ui.ctx().wants_keyboard_input() {
@@ -1421,16 +1432,6 @@ impl ProjectEditor {
             });
             if self.worker.is_some() {
                 return;
-            }
-            let mut action = None;
-            if !designing {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button(t("Validate", "Проверить")).clicked() { action = Some(0); }
-                    if ui.button(t("Save SWP as…", "Сохранить SWP как…")).clicked() && let Some(path) = rfd::FileDialog::new().add_filter("VBA project", &["swp"]).set_file_name("project-edited.swp").save_file() {
-                        if path.exists() { self.message = t("Choose a new file; overwriting is disabled.", "Выберите новый файл: перезапись запрещена.").into(); }
-                        else { self.output = path.to_string_lossy().into_owned(); action = Some(2); }
-                    }
-                });
             }
             if self.build_panel && !designing {
                 egui::Window::new(t("Build and export", "Сборка и экспорт"))
