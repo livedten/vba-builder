@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.27-alpha.1 (test prerelease)
+
+- Compact file/project menus and separate file, management and search windows.
+- Activity rail with provisional glyph icons, collapsible explorer and draggable width.
+- Expanded editor area. Full designer integration and visual acceptance remain pending.
+- Windows IDE validation passed on 546f342; final version CI pending.
+
 ## 0.9.26-alpha.1 (release candidate, publication pending)
 
 - Project-first workspace with automatic opening from the file picker, project creation entry point, component tree, references, context actions and double-click form designer access.
