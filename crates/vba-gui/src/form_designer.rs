@@ -1754,7 +1754,15 @@ impl Designer {
                                 self.drag = Some(DragGesture::new(i, pos));
                             }
                             if let Some(gesture) = &mut self.drag {
-                                let d = resp.drag_delta() / factor;
+                                let delta = if resp.drag_started() {
+                                    ui.input(|input| {
+                                        input.pointer.press_origin().zip(input.pointer.interact_pos())
+                                    })
+                                    .map_or(resp.drag_delta(), |(start, end)| end - start)
+                                } else {
+                                    resp.drag_delta()
+                                };
+                                let d = delta / factor;
                                 let next = gesture.advance(
                                     [f64::from(d.x), f64::from(d.y)],
                                     self.snap_grid.then(|| grid_step(self.grid_pt)),
@@ -2587,6 +2595,14 @@ mod tests {
         assert_eq!(raw.advance([0.3, -0.3], None), [1, -1]);
         assert_eq!(grid_step(6), 212);
         assert_eq!(snap(-318., 212), -424);
+    }
+
+    #[test]
+    fn drag_preserves_nonzero_origin_and_reverses_without_drift() {
+        let mut gesture = DragGesture::new(3, [120, -80]);
+        assert_eq!(gesture.advance([35., -20.], None), [155, -100]);
+        assert_eq!(gesture.advance([-35., 20.], None), [120, -80]);
+        assert_eq!(gesture.index, 3);
     }
 
     #[test]
