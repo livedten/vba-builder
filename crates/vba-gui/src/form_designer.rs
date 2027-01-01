@@ -330,6 +330,7 @@ pub struct Designer {
     blank_size: [i32; 2],
     blank_modal: bool,
     placing: bool,
+    inspector_width: f32,
     code: crate::code_editor::CodeEditor,
     workspace_mode: bool,
     ready: Option<Arc<LayoutSession>>,
@@ -369,6 +370,7 @@ impl Default for Designer {
             blank_size: [300, 200],
             blank_modal: false,
             placing: false,
+            inspector_width: 245.,
             code: Default::default(),
             workspace_mode: false,
             ready: None,
@@ -816,7 +818,9 @@ impl Designer {
                 });
                 ui.separator();
             }
+            let inspector_width = self.inspector_width.clamp(180., (ui.available_width() * 0.45).max(180.));
             egui::ScrollArea::both()
+                .max_width((ui.available_width() - inspector_width - 24.).max(100.))
                 .id_salt("form_canvas")
                 .max_height(canvas_height(ui.ctx().screen_rect().height()))
                 .show(ui, |ui| {
@@ -1044,9 +1048,16 @@ impl Designer {
                         }
                     }
                 });
-            ui.separator();
+            if record_drag {
+                self.history.record(before_canvas);
+            }
+            let handle = ui.allocate_response(egui::vec2(6., canvas_height(ui.ctx().screen_rect().height())), egui::Sense::drag());
+            if handle.dragged() {
+                self.inspector_width = (inspector_width - ui.input(|input| input.pointer.delta().x)).clamp(180., 480.);
+            }
+            handle.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
             ui.vertical(|ui| {
-                ui.set_width(245.);
+                ui.set_width(inspector_width);
                 let can_save_text = !saving && requested.is_none();
                 let before_properties = snapshot(m);
                 let mut record_property = false;
@@ -1186,9 +1197,6 @@ impl Designer {
                 }
             });
         });
-        if record_drag {
-            self.history.record(before_canvas);
-        }
         if let Some(s) = &self.session {
             ui.horizontal_wrapped(|ui| {
                 if ui
