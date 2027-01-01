@@ -56,6 +56,7 @@ enum JobResult {
 pub struct ProjectEditor {
     new_project_requested: bool,
     structure_requested: bool,
+    properties_open: bool,
     input: String,
     output: String,
     work: Option<Arc<Workspace>>,
@@ -732,6 +733,17 @@ impl ProjectEditor {
                                                     select = Some(i);
                                                     ui.close_menu();
                                                 }
+                                                if ui.button(t("Component properties", "Свойства компонента")).clicked() {
+                                                    select = Some(i);
+                                                    self.properties_open = true;
+                                                    ui.close_menu();
+                                                }
+                                                if c.editable && ui.button(t("Manage component", "Управление компонентом")).clicked() {
+                                                    select = Some(i);
+                                                    self.component_name = c.name.clone();
+                                                    self.structure_requested = true;
+                                                    ui.close_menu();
+                                                }
                                                 if c.kind == Kind::Form && c.editable
                                                     && ui.button(t("Open designer", "Открыть конструктор")).clicked()
                                                 {
@@ -809,6 +821,25 @@ impl ProjectEditor {
                     if let Some(i) = self.selected {
                         let c = &work.components()[i];
                         ui.label(RichText::new(format!("{} — {}", c.name, c.kind)).strong());
+                        ui.checkbox(&mut self.properties_open, t("Properties", "Свойства"));
+                        if self.properties_open {
+                            egui::Grid::new(("component_properties", self.generation, i))
+                                .num_columns(2)
+                                .show(ui, |ui| {
+                                    ui.label(t("Name", "Имя"));
+                                    ui.label(&c.name);
+                                    ui.end_row();
+                                    ui.label(t("Type", "Тип"));
+                                    ui.label(c.kind.to_string());
+                                    ui.end_row();
+                                    ui.label(t("Editable", "Редактирование"));
+                                    ui.label(if c.editable { t("Allowed", "Разрешено") } else { t("Read only", "Только чтение") });
+                                    ui.end_row();
+                                    ui.label(t("Draft", "Черновик"));
+                                    ui.label(if self.drafts.contains_key(&i) { t("Modified", "Изменён") } else { t("Unchanged", "Без изменений") });
+                                    ui.end_row();
+                                });
+                        }
                         if c.kind == Kind::Form && c.editable
                             && ui.button(t("Open form designer", "Открыть конструктор формы")).clicked()
                         {
