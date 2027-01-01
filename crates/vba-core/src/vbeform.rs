@@ -622,22 +622,39 @@ pub(crate) enum NewEntry {
 pub(crate) type ContainerAdditions = BTreeMap<PathBuf, NewEntry>;
 
 fn verify_new_entry<F: std::io::Read + std::io::Seek>(
-    c: &mut cfb::CompoundFile<F>, path: &Path, expected: &NewEntry,
+    c: &mut cfb::CompoundFile<F>,
+    path: &Path,
+    expected: &NewEntry,
 ) -> Result<()> {
     let entry = c.entry(path)?;
-    let valid = entry.state_bits() == 0 && match expected {
-        NewEntry::Storage(clsid) => entry.is_storage() && entry.clsid().to_string() == *clsid,
-        NewEntry::Stream(bytes) => entry.is_stream() && read_stream(c, path)? == *bytes,
-    };
-    if !valid { return Err(Error::format("new container entry verification failed")); }
+    let valid = entry.state_bits() == 0
+        && match expected {
+            NewEntry::Storage(clsid) => entry.is_storage() && entry.clsid().to_string() == *clsid,
+            NewEntry::Stream(bytes) => entry.is_stream() && read_stream(c, path)? == *bytes,
+        };
+    if !valid {
+        return Err(Error::format("new container entry verification failed"));
+    }
     Ok(())
 }
 
-pub(crate) fn apply_container_additions(bytes: Vec<u8>, adds: &ContainerAdditions) -> Result<Vec<u8>> {
-    if adds.is_empty() { return Ok(bytes); }
+pub(crate) fn apply_container_additions(
+    bytes: Vec<u8>,
+    adds: &ContainerAdditions,
+) -> Result<Vec<u8>> {
+    if adds.is_empty() {
+        return Ok(bytes);
+    }
     let mut before = cfb::CompoundFile::open(Cursor::new(bytes.as_slice()))?;
-    let old = before.walk().map(|e| (e.path().to_path_buf(),
-        (e.is_stream(), e.clsid().to_string(), e.state_bits()))).collect::<BTreeMap<_, _>>();
+    let old = before
+        .walk()
+        .map(|e| {
+            (
+                e.path().to_path_buf(),
+                (e.is_stream(), e.clsid().to_string(), e.state_bits()),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
     if adds.keys().any(|path| old.contains_key(path)) {
         return Err(Error::format("new container entry already exists"));
     }
@@ -646,26 +663,45 @@ pub(crate) fn apply_container_additions(bytes: Vec<u8>, adds: &ContainerAddition
         match entry {
             NewEntry::Storage(clsid) => {
                 c.create_storage(path)?;
-                c.set_storage_clsid(path, clsid.parse().map_err(|_| Error::format("invalid container CLSID"))?)?;
+                c.set_storage_clsid(
+                    path,
+                    clsid
+                        .parse()
+                        .map_err(|_| Error::format("invalid container CLSID"))?,
+                )?;
             }
-            NewEntry::Stream(data) => { c.create_stream(path)?.write_all(data)?; }
+            NewEntry::Stream(data) => {
+                c.create_stream(path)?.write_all(data)?;
+            }
         }
     }
     c.flush()?;
     let result = c.into_inner().into_inner();
-    if result.len() as u64 > MAX_FILE { return Err(Error::format("container size limit")); }
+    if result.len() as u64 > MAX_FILE {
+        return Err(Error::format("container size limit"));
+    }
     let mut verified = cfb::CompoundFile::open(Cursor::new(result.as_slice()))?;
     if verified.walk().count() != old.len() + adds.len() {
         return Err(Error::format("unexpected container topology"));
     }
     for (path, metadata) in old {
         let entry = verified.entry(&path)?;
-        if (entry.is_stream(), entry.clsid().to_string(), entry.state_bits()) != metadata
-            || (entry.is_stream() && read_stream(&mut verified, &path)? != read_stream(&mut before, &path)?) {
-            return Err(Error::format("container insertion modified an existing entry"));
+        if (
+            entry.is_stream(),
+            entry.clsid().to_string(),
+            entry.state_bits(),
+        ) != metadata
+            || (entry.is_stream()
+                && read_stream(&mut verified, &path)? != read_stream(&mut before, &path)?)
+        {
+            return Err(Error::format(
+                "container insertion modified an existing entry",
+            ));
         }
     }
-    for (path, entry) in adds { verify_new_entry(&mut verified, path, entry)?; }
+    for (path, entry) in adds {
+        verify_new_entry(&mut verified, path, entry)?;
+    }
     drop(verified);
     Ok(result)
 }
@@ -678,7 +714,8 @@ pub(crate) fn prepare_replacement<F: std::io::Read + std::io::Seek>(
     frx: &Path,
 ) -> Result<(String, ResourceEdits)> {
     let (frame, resources) = read_pair(frm, frx, project.directory.codepage)?;
-    prepare_frame_replacement(source, project, index, frame, resources, &BTreeMap::new()).map(|(code, edits, _)| (code, edits))
+    prepare_frame_replacement(source, project, index, frame, resources, &BTreeMap::new())
+        .map(|(code, edits, _)| (code, edits))
 }
 
 /// The same checked replacement path for immutable in-memory sessions.
@@ -763,10 +800,14 @@ fn prepare_frame_replacement<F: std::io::Read + std::io::Seek>(
     let mut project_additions = ContainerAdditions::new();
     for (path, entry) in additions {
         if !expected_paths.insert(path.clone()) {
-            return Err(Error::format("new designer resource overlaps existing resource"));
+            return Err(Error::format(
+                "new designer resource overlaps existing resource",
+            ));
         }
         verify_new_entry(&mut resources, path, entry)?;
-        let rel = path.strip_prefix("/").map_err(|_| Error::format("invalid new resource path"))?;
+        let rel = path
+            .strip_prefix("/")
+            .map_err(|_| Error::format("invalid new resource path"))?;
         project_additions.insert(root.join(rel), entry.clone());
     }
     if expected_paths.len() > 8192 || expected_paths != resource_paths {
@@ -1055,36 +1096,60 @@ fn load_container(
             children.push(ContainerChild { control, container });
         }
     }
-    Ok(ContainerPreview { size, caption, children, page_labels })
+    Ok(ContainerPreview {
+        size,
+        caption,
+        children,
+        page_labels,
+    })
 }
 
-fn generated_parent(kind: crate::form_preview::ToolboxControl, id: u32, name: &str, size: [i32; 2]) -> Result<ContainerAdditions> {
+fn generated_parent(
+    kind: crate::form_preview::ToolboxControl,
+    id: u32,
+    name: &str,
+    size: [i32; 2],
+) -> Result<ContainerAdditions> {
     use crate::form_preview::{self as fp, ToolboxControl as T};
     let root = Path::new("/").join(parent_storage_name(id));
     let mut entries = ContainerAdditions::new();
     let (clsid, display) = match kind {
-        T::Frame => ("6e182020-f460-11ce-9bcd-00aa00608e01", "Microsoft Forms 2.0 Frame"),
-        T::MultiPage => ("46e31370-3f7a-11ce-bed6-00aa00611080", "Microsoft Forms 2.0 MultiPage"),
+        T::Frame => (
+            "6e182020-f460-11ce-9bcd-00aa00608e01",
+            "Microsoft Forms 2.0 Frame",
+        ),
+        T::MultiPage => (
+            "46e31370-3f7a-11ce-bed6-00aa00611080",
+            "Microsoft Forms 2.0 MultiPage",
+        ),
         _ => return Err(Error::format("not a parent control")),
     };
     fn put_comp(entries: &mut ContainerAdditions, path: &Path, name: &str) {
         let mut b = vec![0; 28];
-        b.extend(((name.len()+1) as u32).to_le_bytes());
-        b.extend(name.as_bytes()); b.push(0); b.extend(0u32.to_le_bytes());
+        b.extend(((name.len() + 1) as u32).to_le_bytes());
+        b.extend(name.as_bytes());
+        b.push(0);
+        b.extend(0u32.to_le_bytes());
         entries.insert(path.join("\u{1}CompObj"), NewEntry::Stream(b));
     }
     entries.insert(root.clone(), NewEntry::Storage(clsid));
     put_comp(&mut entries, &root, display);
     let (f, o) = if kind == T::Frame {
-        (fp::parent_form_stream(size, Some(name), id, &[])?, Vec::new())
+        (
+            fp::parent_form_stream(size, Some(name), id, &[])?,
+            Vec::new(),
+        )
     } else {
         let (f, o, x) = fp::multipage_streams(id, size)?;
         entries.insert(root.join("x"), NewEntry::Stream(x));
-        for page_id in [id+2, id+3] {
+        for page_id in [id + 2, id + 3] {
             let path = root.join(parent_storage_name(page_id));
             entries.insert(path.clone(), NewEntry::Storage(CLSID));
             put_comp(&mut entries, &path, "Microsoft Forms 2.0 Form");
-            entries.insert(path.join("f"), NewEntry::Stream(fp::parent_form_stream(size, None, page_id, &[])?));
+            entries.insert(
+                path.join("f"),
+                NewEntry::Stream(fp::parent_form_stream(size, None, page_id, &[])?),
+            );
             entries.insert(path.join("o"), NewEntry::Stream(Vec::new()));
         }
         (f, o)
@@ -1094,11 +1159,21 @@ fn generated_parent(kind: crate::form_preview::ToolboxControl, id: u32, name: &s
     Ok(entries)
 }
 
-fn supported_resources(c: &mut Container, f: &[u8], o: &[u8], preview: &crate::form_preview::FormPreview, containers: &BTreeMap<usize, ContainerPreview>) -> Result<bool> {
+fn supported_resources(
+    c: &mut Container,
+    f: &[u8],
+    o: &[u8],
+    preview: &crate::form_preview::FormPreview,
+    containers: &BTreeMap<usize, ContainerPreview>,
+) -> Result<bool> {
     let mut paths = BTreeSet::from([PathBuf::from("/"), PathBuf::from("/f"), PathBuf::from("/o")]);
-    if c.entry("/\u{1}CompObj").is_ok() { paths.insert(PathBuf::from("/\u{1}CompObj")); }
+    if c.entry("/\u{1}CompObj").is_ok() {
+        paths.insert(PathBuf::from("/\u{1}CompObj"));
+    }
     for (index, id) in crate::form_preview::parent_sites(f, o)? {
-        let Some(container) = containers.get(&index) else { return Ok(false); };
+        let Some(container) = containers.get(&index) else {
+            return Ok(false);
+        };
         let control = &preview.controls[index];
         let kind = match control.class_index {
             14 => crate::form_preview::ToolboxControl::Frame,
@@ -1109,13 +1184,22 @@ fn supported_resources(c: &mut Container, f: &[u8], o: &[u8], preview: &crate::f
         // Arbitrary native nested resources remain read-only.
         let generated = generated_parent(kind, id, &control.name, container.size)?;
         for (path, entry) in generated {
-            if verify_new_entry(c, &path, &entry).is_err() || !paths.insert(path) { return Ok(false); }
+            if verify_new_entry(c, &path, &entry).is_err() || !paths.insert(path) {
+                return Ok(false);
+            }
         }
     }
-    Ok(c.walk().map(|e| e.path().to_path_buf()).collect::<BTreeSet<_>>() == paths)
+    Ok(c.walk()
+        .map(|e| e.path().to_path_buf())
+        .collect::<BTreeSet<_>>()
+        == paths)
 }
 
-fn container_previews(c: &mut Container, f: &[u8], o: &[u8]) -> Result<BTreeMap<usize, ContainerPreview>> {
+fn container_previews(
+    c: &mut Container,
+    f: &[u8],
+    o: &[u8],
+) -> Result<BTreeMap<usize, ContainerPreview>> {
     let controls = crate::form_preview::controls(f, o)?;
     let mut result = BTreeMap::new();
     let mut budget = 2048usize;
@@ -1476,9 +1560,14 @@ impl LayoutSession {
         let o = read_stream(&mut c, Path::new("/o"))?;
         drop(c);
         let additions = match edit {
-            StructureEdit::Add { kind, name, size, .. } if kind.is_parent() => {
-                generated_parent(*kind, crate::form_preview::next_parent_id(&f, &o)?, name, *size)?
-            }
+            StructureEdit::Add {
+                kind, name, size, ..
+            } if kind.is_parent() => generated_parent(
+                *kind,
+                crate::form_preview::next_parent_id(&f, &o)?,
+                name,
+                *size,
+            )?,
             _ => ContainerAdditions::new(),
         };
         let (nf, no, controls) = crate::form_preview::edit_structure(&f, &o, edit)?;
@@ -1575,7 +1664,9 @@ impl LayoutSession {
     }
 
     fn stage_pair_with_additions(
-        &self, changes: ResourceEdits, expected: &crate::form_preview::FormPreview,
+        &self,
+        changes: ResourceEdits,
+        expected: &crate::form_preview::FormPreview,
         additions: ContainerAdditions,
     ) -> Result<Self> {
         let raw = rewrite_resource_streams(self.frx[WRAPPER..].to_vec(), &changes)?;

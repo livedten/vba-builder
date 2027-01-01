@@ -2608,9 +2608,14 @@ fn toolbox_frame_and_multipage_persist_empty_container_resources() {
         (ToolboxControl::MultiPage, "MultiPage1"),
         (ToolboxControl::Label, "Label1"),
     ] {
-        session = session.stage_structure(&StructureEdit::Add {
-            kind, name: name.into(), position: [200, 200], size: [3200, 2400],
-        }).unwrap();
+        session = session
+            .stage_structure(&StructureEdit::Add {
+                kind,
+                name: name.into(),
+                position: [200, 200],
+                size: [3200, 2400],
+            })
+            .unwrap();
         assert!(session.structure_supported());
     }
     let frame = session.container(0).unwrap();
@@ -2620,13 +2625,27 @@ fn toolbox_frame_and_multipage_persist_empty_container_resources() {
     let pages = session.container(1).unwrap();
     assert_eq!(pages.page_labels, ["Page1", "Page2"]);
     assert_eq!(pages.children.len(), 2);
-    assert!(pages.children.iter().all(|p| p.container.as_ref().unwrap().children.is_empty()));
-    assert!(session.stage_structure(&StructureEdit::Remove { index: 0 }).is_err());
+    assert!(
+        pages
+            .children
+            .iter()
+            .all(|p| p.container.as_ref().unwrap().children.is_empty())
+    );
+    assert!(
+        session
+            .stage_structure(&StructureEdit::Remove { index: 0 })
+            .is_err()
+    );
     let out = temp.0.join("containers");
     session.write_new(&out).unwrap();
-    let reopened = LayoutSession::from_pair(&out.join("UserForm1.frm"), &out.join("UserForm1.frx"), 1251).unwrap();
+    let reopened =
+        LayoutSession::from_pair(&out.join("UserForm1.frm"), &out.join("UserForm1.frx"), 1251)
+            .unwrap();
     assert_eq!(reopened.preview(), session.preview());
-    assert_eq!(reopened.container(1).unwrap().page_labels, pages.page_labels);
+    assert_eq!(
+        reopened.container(1).unwrap().page_labels,
+        pages.page_labels
+    );
     assert!(reopened.structure_supported());
 }
 
@@ -3088,7 +3107,15 @@ fn workspace_form_sessions_stage_multiple_forms_and_code_atomically() {
         staged.edit_form(first, None).unwrap().preview(),
         form.preview()
     );
-    assert_eq!(staged.edit_form(first, None).unwrap().container(2).unwrap().page_labels, ["Page1", "Page2"]);
+    assert_eq!(
+        staged
+            .edit_form(first, None)
+            .unwrap()
+            .container(2)
+            .unwrap()
+            .page_labels,
+        ["Page1", "Page2"]
+    );
     assert_eq!(staged.components()[first].body, draft);
     assert!(staged.components()[module].body.contains("' updated"));
     let second_form = staged
