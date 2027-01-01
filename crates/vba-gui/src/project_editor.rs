@@ -832,6 +832,25 @@ impl ProjectEditor {
                 ui.separator();
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - ai_width - if wide_ai { 16. } else { 0. }).max(200.));
+                    if self.tabs.len() > 1 {
+                        let direction = ui.input(|input| {
+                            if input.modifiers.ctrl && input.key_pressed(egui::Key::Tab) {
+                                if input.modifiers.shift { -1 } else { 1 }
+                            } else {
+                                0
+                            }
+                        });
+                        if direction != 0 {
+                            let current = self.tabs.iter().position(|i| Some(*i) == self.selected).unwrap_or(0);
+                            let next = if direction < 0 {
+                                (current + self.tabs.len() - 1) % self.tabs.len()
+                            } else {
+                                (current + 1) % self.tabs.len()
+                            };
+                            self.selected = Some(self.tabs[next]);
+                            self.confirm_remove = false;
+                        }
+                    }
                     let mut close = None;
                     let mut close_others = false;
                     let mut close_all = false;
