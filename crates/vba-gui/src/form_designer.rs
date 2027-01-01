@@ -200,6 +200,18 @@ impl DragGesture {
     }
 }
 
+fn canvas_height(viewport_height: f32) -> f32 {
+    (viewport_height * 0.55).clamp(230., 720.)
+}
+
+fn fit_zoom(client_twips: [i32; 2], screen: egui::Vec2, available_width: f32) -> f32 {
+    let width = (client_twips[0] as f32 / 15.).max(1.);
+    let height = (client_twips[1] as f32 / 15.).max(1.);
+    ((available_width - 24.) / width)
+        .min((canvas_height(screen.y) - 48.) / height)
+        .clamp(0.25, 2.)
+}
+
 fn rgb_color(raw: u32) -> Option<Color32> {
     (raw <= 0xffffff).then(|| Color32::from_rgb(raw as u8, (raw >> 8) as u8, (raw >> 16) as u8))
 }
@@ -741,9 +753,22 @@ impl Designer {
                 m.controls.len(),
                 t("controls", "элементов")
             ));
-            ui.add(egui::Slider::new(&mut self.zoom, 0.5..=2.0).text(t("Zoom", "Масштаб")));
+            ui.add(egui::Slider::new(&mut self.zoom, 0.25..=2.0).text(t("Zoom", "Масштаб")));
+            if ui.button(t("Fit", "Вписать")).clicked() {
+                self.zoom = fit_zoom(
+                    m.client_twips,
+                    ui.ctx().screen_rect().size(),
+                    ui.max_rect().width(),
+                );
+            }
+            if ui.button("100%").clicked() {
+                self.zoom = 1.;
+            }
         });
-        ui.label(t("Drag supported controls, or edit geometry below. Visual style is approximate. Nested/unknown controls stay read-only.","Перетаскивайте поддерживаемые элементы или меняйте геометрию снизу. Стиль приблизительный. Вложенные/неизвестные элементы только для чтения."));
+        ui.label(t(
+            "Preview is approximate; images and nested controls may be missing.",
+            "Предпросмотр приблизительный: изображения и вложенные элементы могут отсутствовать.",
+        ));
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.grid, t("Grid", "Сетка"));
             ui.add_enabled_ui(can_edit, |ui| {
@@ -758,6 +783,238 @@ impl Designer {
                     .suffix(" pt"),
             );
         });
+        let width = (m.client_twips[0] as f32 / 15.).max(1.);
+        let height = (m.client_twips[1] as f32 / 15.).max(1.);
+        let scale = self.zoom.min(2000. / width).min(2000. / height);
+        let before_canvas = snapshot(m);
+        let mut record_drag = false;
+        egui::ScrollArea::both()
+            .id_salt("form_canvas")
+            .max_height(canvas_height(ui.ctx().screen_rect().height()))
+            .show(ui, |ui| {
+                let (r, placement_response) = ui.allocate_exact_size(
+                    egui::vec2(width * scale, height * scale + 26.),
+                    if self.placing && !saving {
+                        egui::Sense::click()
+                    } else {
+                        egui::Sense::hover()
+                    },
+                );
+                let body = egui::Rect::from_min_max(r.min + egui::vec2(0., 26.), r.max);
+                let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+                painter.rect_filled(r, 4., Color32::from_rgb(224, 228, 234));
+                painter.rect_filled(
+                    egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 26.)),
+                    4.,
+                    Color32::from_rgb(57, 77, 105),
+                );
+                painter.text(
+                    r.min + egui::vec2(8., 13.),
+                    egui::Align2::LEFT_CENTER,
+                    &m.caption,
+                    egui::FontId::proportional(14.),
+                    Color32::WHITE,
+                );
+                let factor = 96. / 2540. * scale;
+                if self.placing && requested.is_none() && placement_response.clicked() {
+                    if let Some(pos) = placement_response
+                        .interact_pointer_pos()
+                        .filter(|p| body.contains(*p))
+                    {
+                        let offset = (pos - body.min) / factor;
+                        if let Some(edit) = next_control(
+                            m,
+                            self.toolbox_kind,
+                            [offset.x.round() as i32, offset.y.round() as i32],
+                        ) {
+                            requested = Some(WorkAction::Structure(edit));
+                            self.placing = false;
+                        }
+                    }
+                }
+                if self.grid && grid_step(self.grid_pt) as f32 * factor >= 4. {
+                    let step = grid_step(self.grid_pt) as f32 * factor;
+                    let grid_painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
+                    let stroke = egui::Stroke::new(0.5_f32, Color32::from_rgb(196, 204, 216));
+                    for i in 1..=((body.width() / step) as usize).min(500) {
+                        let x = body.left() + i as f32 * step;
+                        grid_painter.line_segment(
+                            [egui::pos2(x, body.top()), egui::pos2(x, body.bottom())],
+                            stroke,
+                        );
+                    }
+                    for i in 1..=((body.height() / step) as usize).min(500) {
+                        let y = body.top() + i as f32 * step;
+                        grid_painter.line_segment(
+                            [egui::pos2(body.left(), y), egui::pos2(body.right(), y)],
+                            stroke,
+                        );
+                    }
+                }
+                for (i, c) in m.controls.iter_mut().enumerate() {
+                    let (Some(pos), Some(size)) = (c.position, c.size) else {
+                        continue;
+                    };
+                    if c.depth != 0 {
+                        continue;
+                    }
+                    let cr = egui::Rect::from_min_size(
+                        body.min + egui::vec2(pos[0] as f32, pos[1] as f32) * factor,
+                        egui::vec2(size[0] as f32, size[1] as f32) * factor,
+                    )
+                    .intersect(body);
+                    if !cr.is_positive() {
+                        continue;
+                    }
+                    let resp = ui.interact(
+                        cr,
+                        ui.id().with(("preview_control", i)),
+                        if self.placing || saving {
+                            egui::Sense::hover()
+                        } else if can_edit && editable(c) {
+                            egui::Sense::click_and_drag()
+                        } else {
+                            egui::Sense::click()
+                        },
+                    )
+                    .on_hover_text(format!("{} ({})", c.name, c.kind()));
+                    if (resp.clicked() || resp.dragged())
+                        && (!draft_dirty || self.selected == Some(i))
+                    {
+                        self.selected = Some(i);
+                    }
+                    if resp.dragged()
+                        && can_edit
+                        && editable(c)
+                        && (!draft_dirty || self.selected == Some(i))
+                    {
+                        if resp.drag_started() || self.drag.as_ref().is_none_or(|d| d.index != i) {
+                            self.drag = Some(DragGesture::new(i, pos));
+                        }
+                        if let Some(gesture) = &mut self.drag {
+                            let d = resp.drag_delta() / factor;
+                            let next = gesture.advance(
+                                [f64::from(d.x), f64::from(d.y)],
+                                self.snap_grid.then(|| grid_step(self.grid_pt)),
+                            );
+                            if next != pos && valid_geometry(next, size) {
+                                c.position = Some(next);
+                                if !gesture.recorded {
+                                    record_drag = true;
+                                    gesture.recorded = true;
+                                }
+                                self.saved = false;
+                            }
+                        }
+                    }
+                    let p = painter.with_clip_rect(cr.intersect(painter.clip_rect()));
+                    let label = c.kind() == "Label";
+                    let fill = match c.kind() {
+                        "TextBox" | "ComboBox" | "ListBox" => Color32::WHITE,
+                        "Label" => Color32::from_rgb(224, 228, 234),
+                        _ => Color32::from_rgb(209, 217, 228),
+                    };
+                    let style = self
+                        .style_draft
+                        .as_ref()
+                        .filter(|(index, _)| *index == i && self.selected == Some(i))
+                        .map(|(_, s)| s)
+                        .or_else(|| self.session.as_ref().and_then(|s| s.style(i)));
+                    let fill = style
+                        .and_then(|s| s.back_color)
+                        .and_then(rgb_color)
+                        .unwrap_or(fill);
+                    p.rect_filled(cr, if label { 0. } else { 3. }, fill);
+                    if !label || self.selected == Some(i) || self.group.contains(&i) {
+                        p.rect_stroke(
+                            cr,
+                            3.,
+                            egui::Stroke::new(
+                                if self.selected == Some(i) {
+                                    2.0_f32
+                                } else {
+                                    1.0_f32
+                                },
+                                if self.selected == Some(i) {
+                                    Color32::from_rgb(25, 92, 198)
+                                } else if self.group.contains(&i) {
+                                    Color32::from_rgb(30, 134, 108)
+                                } else {
+                                    Color32::GRAY
+                                },
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    let fallback = if matches!(
+                        c.kind(),
+                        "TextBox"
+                            | "ComboBox"
+                            | "ListBox"
+                            | "Label"
+                            | "CommandButton"
+                            | "CheckBox"
+                            | "OptionButton"
+                            | "ToggleButton"
+                    ) {
+                        ""
+                    } else {
+                        &c.name
+                    };
+                    let title = c
+                        .caption
+                        .as_deref()
+                        .or_else(|| {
+                            matches!(c.kind(), "TextBox" | "ComboBox" | "ListBox")
+                                .then_some(c.value.as_deref())
+                                .flatten()
+                        })
+                        .unwrap_or(fallback);
+                    let title = if title.is_empty() && c.kind() == "CommandButton" {
+                        &c.name
+                    } else {
+                        title
+                    };
+                    let title = self
+                        .text_draft
+                        .as_ref()
+                        .filter(|(index, _)| *index == i && self.selected == Some(i))
+                        .map_or(title, |(_, s)| s.as_str());
+                    let font_px = style
+                        .and_then(|s| s.font.as_ref())
+                        .map_or(12., |f| f.height_twips as f32 / 15.);
+                    p.text(
+                        if c.kind() == "CommandButton" {
+                            cr.center()
+                        } else {
+                            cr.left_center() + egui::vec2(4., 0.)
+                        },
+                        if c.kind() == "CommandButton" {
+                            egui::Align2::CENTER_CENTER
+                        } else {
+                            egui::Align2::LEFT_CENTER
+                        },
+                        title,
+                        egui::FontId::proportional((font_px * scale).clamp(7., 72.)),
+                        style
+                            .and_then(|s| s.fore_color)
+                            .and_then(rgb_color)
+                            .unwrap_or(Color32::from_rgb(29, 35, 43)),
+                    );
+                    if c.kind() == "ComboBox" {
+                        p.text(
+                            cr.right_center() - egui::vec2(3., 0.),
+                            egui::Align2::RIGHT_CENTER,
+                            "▾",
+                            egui::FontId::proportional(12.),
+                            Color32::DARK_GRAY,
+                        );
+                    }
+                }
+            });
+        if record_drag {
+            self.history.record(before_canvas);
+        }
         if let Some(s) = &self.session {
             ui.horizontal_wrapped(|ui| {
                 if ui
@@ -880,13 +1137,13 @@ impl Designer {
                     requested = Some(WorkAction::Commit);
                 }
             } else {
+                ui.label(t("New folder", "Новая папка"));
                 ui.horizontal(|ui| {
-                    ui.label(t("New folder", "Новая папка"));
                     if ui
                         .add_enabled(
                             !saving,
                             egui::TextEdit::singleline(&mut self.output)
-                                .desired_width((ui.available_width() - 100.).max(60.)),
+                                .desired_width((ui.available_width() - 120.).max(60.)),
                         )
                         .changed()
                     {
@@ -963,224 +1220,6 @@ impl Designer {
                     "Новая пара сохранена. Оригинал сохранён. Требуется проверка в VBA-хосте.",
                 ));
             }
-        }
-        let width = (m.client_twips[0] as f32 / 15.).max(1.);
-        let height = (m.client_twips[1] as f32 / 15.).max(1.);
-        let scale = self.zoom.min(2000. / width).min(2000. / height);
-        let before_canvas = snapshot(m);
-        let mut record_drag = false;
-        egui::ScrollArea::both()
-            .id_salt("form_canvas")
-            .max_height(380.)
-            .show(ui, |ui| {
-                let (r, placement_response) = ui.allocate_exact_size(
-                    egui::vec2(width * scale, height * scale + 26.),
-                    if self.placing && !saving {
-                        egui::Sense::click()
-                    } else {
-                        egui::Sense::hover()
-                    },
-                );
-                let body = egui::Rect::from_min_max(r.min + egui::vec2(0., 26.), r.max);
-                let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-                painter.rect_filled(r, 4., Color32::from_rgb(224, 228, 234));
-                painter.rect_filled(
-                    egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 26.)),
-                    4.,
-                    Color32::from_rgb(57, 77, 105),
-                );
-                painter.text(
-                    r.min + egui::vec2(8., 13.),
-                    egui::Align2::LEFT_CENTER,
-                    &m.caption,
-                    egui::FontId::proportional(14.),
-                    Color32::WHITE,
-                );
-                let factor = 96. / 2540. * scale;
-                if self.placing && requested.is_none() && placement_response.clicked() {
-                    if let Some(pos) = placement_response
-                        .interact_pointer_pos()
-                        .filter(|p| body.contains(*p))
-                    {
-                        let offset = (pos - body.min) / factor;
-                        if let Some(edit) = next_control(
-                            m,
-                            self.toolbox_kind,
-                            [offset.x.round() as i32, offset.y.round() as i32],
-                        ) {
-                            requested = Some(WorkAction::Structure(edit));
-                            self.placing = false;
-                        }
-                    }
-                }
-                if self.grid && grid_step(self.grid_pt) as f32 * factor >= 4. {
-                    let step = grid_step(self.grid_pt) as f32 * factor;
-                    let grid_painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
-                    let stroke = egui::Stroke::new(0.5_f32, Color32::from_rgb(196, 204, 216));
-                    for i in 1..=((body.width() / step) as usize).min(500) {
-                        let x = body.left() + i as f32 * step;
-                        grid_painter.line_segment(
-                            [egui::pos2(x, body.top()), egui::pos2(x, body.bottom())],
-                            stroke,
-                        );
-                    }
-                    for i in 1..=((body.height() / step) as usize).min(500) {
-                        let y = body.top() + i as f32 * step;
-                        grid_painter.line_segment(
-                            [egui::pos2(body.left(), y), egui::pos2(body.right(), y)],
-                            stroke,
-                        );
-                    }
-                }
-                for (i, c) in m.controls.iter_mut().enumerate() {
-                    let (Some(pos), Some(size)) = (c.position, c.size) else {
-                        continue;
-                    };
-                    if c.depth != 0 {
-                        continue;
-                    }
-                    let cr = egui::Rect::from_min_size(
-                        body.min + egui::vec2(pos[0] as f32, pos[1] as f32) * factor,
-                        egui::vec2(size[0] as f32, size[1] as f32) * factor,
-                    )
-                    .intersect(body);
-                    if !cr.is_positive() {
-                        continue;
-                    }
-                    let resp = ui.interact(
-                        cr,
-                        ui.id().with(("preview_control", i)),
-                        if self.placing || saving {
-                            egui::Sense::hover()
-                        } else if can_edit && editable(c) {
-                            egui::Sense::click_and_drag()
-                        } else {
-                            egui::Sense::click()
-                        },
-                    );
-                    if (resp.clicked() || resp.dragged())
-                        && (!draft_dirty || self.selected == Some(i))
-                    {
-                        self.selected = Some(i);
-                    }
-                    if resp.dragged()
-                        && can_edit
-                        && editable(c)
-                        && (!draft_dirty || self.selected == Some(i))
-                    {
-                        if resp.drag_started() || self.drag.as_ref().is_none_or(|d| d.index != i) {
-                            self.drag = Some(DragGesture::new(i, pos));
-                        }
-                        if let Some(gesture) = &mut self.drag {
-                            let d = resp.drag_delta() / factor;
-                            let next = gesture.advance(
-                                [f64::from(d.x), f64::from(d.y)],
-                                self.snap_grid.then(|| grid_step(self.grid_pt)),
-                            );
-                            if next != pos && valid_geometry(next, size) {
-                                c.position = Some(next);
-                                if !gesture.recorded {
-                                    record_drag = true;
-                                    gesture.recorded = true;
-                                }
-                                self.saved = false;
-                            }
-                        }
-                    }
-                    let p = painter.with_clip_rect(cr.intersect(painter.clip_rect()));
-                    let label = c.kind() == "Label";
-                    let fill = match c.kind() {
-                        "TextBox" | "ComboBox" | "ListBox" => Color32::WHITE,
-                        "Label" => Color32::from_rgb(224, 228, 234),
-                        _ => Color32::from_rgb(209, 217, 228),
-                    };
-                    let style = self
-                        .style_draft
-                        .as_ref()
-                        .filter(|(index, _)| *index == i && self.selected == Some(i))
-                        .map(|(_, s)| s)
-                        .or_else(|| self.session.as_ref().and_then(|s| s.style(i)));
-                    let fill = style
-                        .and_then(|s| s.back_color)
-                        .and_then(rgb_color)
-                        .unwrap_or(fill);
-                    p.rect_filled(cr, if label { 0. } else { 3. }, fill);
-                    if !label || self.selected == Some(i) || self.group.contains(&i) {
-                        p.rect_stroke(
-                            cr,
-                            3.,
-                            egui::Stroke::new(
-                                if self.selected == Some(i) {
-                                    2.0_f32
-                                } else {
-                                    1.0_f32
-                                },
-                                if self.selected == Some(i) {
-                                    Color32::from_rgb(25, 92, 198)
-                                } else if self.group.contains(&i) {
-                                    Color32::from_rgb(30, 134, 108)
-                                } else {
-                                    Color32::GRAY
-                                },
-                            ),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-                    let fallback = if matches!(
-                        c.kind(),
-                        "TextBox"
-                            | "ComboBox"
-                            | "ListBox"
-                            | "Label"
-                            | "CommandButton"
-                            | "CheckBox"
-                            | "OptionButton"
-                            | "ToggleButton"
-                    ) {
-                        ""
-                    } else {
-                        &c.name
-                    };
-                    let title = c
-                        .caption
-                        .as_deref()
-                        .or_else(|| {
-                            matches!(c.kind(), "TextBox" | "ComboBox" | "ListBox")
-                                .then_some(c.value.as_deref())
-                                .flatten()
-                        })
-                        .unwrap_or(fallback);
-                    let title = self
-                        .text_draft
-                        .as_ref()
-                        .filter(|(index, _)| *index == i && self.selected == Some(i))
-                        .map_or(title, |(_, s)| s.as_str());
-                    let font_px = style
-                        .and_then(|s| s.font.as_ref())
-                        .map_or(12., |f| f.height_twips as f32 / 15.);
-                    p.text(
-                        cr.left_center() + egui::vec2(4., 0.),
-                        egui::Align2::LEFT_CENTER,
-                        title,
-                        egui::FontId::proportional((font_px * scale).clamp(7., 72.)),
-                        style
-                            .and_then(|s| s.fore_color)
-                            .and_then(rgb_color)
-                            .unwrap_or(Color32::from_rgb(29, 35, 43)),
-                    );
-                    if c.kind() == "ComboBox" {
-                        p.text(
-                            cr.right_center() - egui::vec2(3., 0.),
-                            egui::Align2::RIGHT_CENTER,
-                            "▾",
-                            egui::FontId::proportional(12.),
-                            Color32::DARK_GRAY,
-                        );
-                    }
-                }
-            });
-        if record_drag {
-            self.history.record(before_canvas);
         }
         let can_save_text = !saving && requested.is_none();
         if draft_dirty {
@@ -1556,6 +1595,16 @@ mod tests {
         assert_eq!(raw.advance([0.3, -0.3], None), [1, -1]);
         assert_eq!(grid_step(6), 212);
         assert_eq!(snap(-318., 212), -424);
+    }
+
+    #[test]
+    fn fit_zoom_respects_canvas_and_zoom_limits() {
+        let screen = egui::vec2(1024., 720.);
+        assert_eq!(fit_zoom([150, 150], screen, 600.), 2.);
+        let scale = fit_zoom([9000, 9000], screen, 600.);
+        assert!(scale < 1.);
+        assert!(600. * scale + 26. <= canvas_height(screen.y));
+        assert_eq!(fit_zoom([100_000, 100_000], screen, 320.), 0.25);
     }
 
     #[test]

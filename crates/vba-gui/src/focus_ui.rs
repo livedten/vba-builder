@@ -33,6 +33,7 @@ struct Focus {
     selected: Option<usize>,
     values: BTreeMap<usize, Vec<String>>,
     log: String,
+    log_operation: Option<usize>,
     status: Status,
     worker: Option<Receiver<ResultLog>>,
     smoke_window: bool,
@@ -73,6 +74,7 @@ impl Focus {
                     "Выберите операцию и локальные файлы.",
                 )
                 .into(),
+            log_operation: None,
             status: Status::Ready,
             worker: None,
             smoke_window,
@@ -104,6 +106,7 @@ impl Focus {
         self.save();
     }
     fn fail(&mut self, txt: String) {
+        self.log_operation = self.selected;
         self.status = Status::Error;
         self.log = txt;
     }
@@ -112,6 +115,7 @@ impl Focus {
             return;
         }
         let Some(i) = self.selected else { return };
+        self.log_operation = Some(i);
         let values: Vec<_> = self.values[&i].iter().map(OsString::from).collect();
         let args = match operations::args(i, &values) {
             Ok(v) => v,
@@ -210,7 +214,7 @@ impl Focus {
                     Color32::WHITE,
                 );
                 ui.heading("VBA Builder");
-                ui.label(RichText::new(env!("CARGO_PKG_VERSION")).small().weak());
+                ui.label(RichText::new(env!("CARGO_PKG_VERSION")).weak());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_enabled_ui(!busy, |ui| {
                         let mut theme = self.prefs.theme;
@@ -267,12 +271,16 @@ impl Focus {
                         Color32::from_rgb(220, 154, 54),
                     ),
                     Status::Success => (
-                        self.t("Operation completed", "Операция завершена"),
+                        self.t("Last operation completed", "Последняя операция завершена"),
                         Color32::from_rgb(81, 160, 119),
                     ),
-                    Status::Error => (self.t("Error", "Ошибка"), Color32::from_rgb(220, 95, 95)),
+                    Status::Error => (
+                        self.t("Last operation failed", "Ошибка последней операции"),
+                        Color32::from_rgb(220, 95, 95),
+                    ),
                 };
-                ui.label(RichText::new("●").color(color));
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(10., 10.), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 4., color);
                 ui.label(txt);
                 ui.separator();
                 ui.label(self.t(
@@ -297,7 +305,7 @@ impl Focus {
                     ui.add_space(8.);
                     ui.add_enabled_ui(!busy, |ui| {
                         for &cat in CATEGORIES {
-                            let text = format!("{}   {}", cat.mark(), cat.label(self.lang));
+                            let text = cat.label(self.lang);
                             if ui
                                 .add_sized(
                                     [ui.available_width(), 34.],
@@ -389,10 +397,14 @@ impl Focus {
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.add_enabled_ui(!busy, |ui| {
-                    ui.label(self.t("Operation", "Операция"));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(self.t("Operation", "Операция"));
+                        ui.weak(format!("{} / {}", matches.len(), OPERATIONS.len()));
+                    });
                     let mut sel = self.selected;
-                    egui::ComboBox::from_id_salt("op")
+                    egui::ComboBox::from_id_salt(("op", self.cat as u8, self.query.as_str()))
                         .width(ui.available_width())
+                        .height(operation_menu_height(ctx.screen_rect().height()))
                         .selected_text(
                             sel.map(|i| model::title(i, self.lang))
                                 .unwrap_or(self.t("No matches", "Ничего не найдено")),
@@ -411,7 +423,7 @@ impl Focus {
                 });
                 ui.add_space(12.);
                 ui.horizontal_wrapped(|ui| {
-                    let label = self.t("▶  Run operation", "▶  Выполнить");
+                    let label = self.t("Run operation", "Выполнить");
                     let button =
                         egui::Button::new(RichText::new(label).color(Color32::WHITE).strong())
                             .fill(Color32::from_rgb(25, 92, 198))
@@ -425,13 +437,14 @@ impl Focus {
                     if busy {
                         ui.spinner();
                     }
-                    ui.label(
-                        RichText::new(
-                            self.t("New output files only", "Только новые выходные файлы"),
-                        )
-                        .small()
-                        .weak(),
-                    );
+                    if let Some(i) = self.selected {
+                        let note = if has_output(i) {
+                            self.t("New output files only", "Только новые выходные файлы")
+                        } else {
+                            self.t("Read-only operation", "Только чтение")
+                        };
+                        ui.label(RichText::new(note).weak());
+                    }
                 });
             });
         ui.add_space(12.);
@@ -443,14 +456,33 @@ impl Focus {
                     ui.strong(self.t("Operation log", "Журнал операций"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(self.t("Copy", "Копировать")).clicked() {
-                            ctx.copy_text(self.log.clone());
+                            let text = if let Some(i) = self.log_operation {
+                                format!("{}\n\n{}", model::title(i, self.lang), self.log)
+                            } else {
+                                self.log.clone()
+                            };
+                            ctx.copy_text(text);
                         }
                     });
                 });
                 ui.separator();
+                if let Some(i) = self.log_operation {
+                    let prefix = if Some(i) == self.selected {
+                        self.t("Operation", "Операция")
+                    } else {
+                        self.t("Previous operation", "Предыдущая операция")
+                    };
+                    ui.label(
+                        RichText::new(format!("{prefix}: {}", model::title(i, self.lang))).strong(),
+                    );
+                    ui.weak(self.t(
+                        "Original CLI output / local status",
+                        "Исходный вывод CLI / локальный статус",
+                    ));
+                }
                 egui::ScrollArea::vertical()
                     .id_salt("log")
-                    .max_height(240.)
+                    .max_height((ctx.screen_rect().height() * 0.35).clamp(150., 420.))
                     .show(ui, |ui| {
                         ui.add(
                             egui::TextEdit::multiline(&mut self.log.as_str())
@@ -614,11 +646,12 @@ fn execute(cli: &Path, args: &[OsString], lang: Language) -> ResultLog {
     }
     match cmd.output() {
         Ok(out) => {
-            let mut text = format!(
-                "{}: {}\n\n",
-                lang.text("Exit status", "Код завершения"),
-                out.status
-            );
+            let code = out
+                .status
+                .code()
+                .map_or_else(|| out.status.to_string(), |code| code.to_string());
+            let label = lang.text("Exit status", "Код завершения");
+            let mut text = format!("{label}: {code}\n\n");
             for data in [&out.stdout, &out.stderr] {
                 let n = data.len().min(120_000);
                 text.push_str(&String::from_utf8_lossy(&data[..n]));
@@ -637,6 +670,17 @@ fn execute(cli: &Path, args: &[OsString], lang: Language) -> ResultLog {
         },
     }
 }
+fn operation_menu_height(viewport_height: f32) -> f32 {
+    (viewport_height * 0.56).clamp(210., 520.)
+}
+
+fn has_output(i: usize) -> bool {
+    OPERATIONS[i]
+        .fields
+        .iter()
+        .any(|f| matches!(f.kind, FieldKind::SaveFile(_) | FieldKind::NewDirectory(_)))
+}
+
 fn configure_style(ctx: &egui::Context) {
     for (theme, mut visuals) in [
         (egui::Theme::Light, egui::Visuals::light()),
@@ -663,14 +707,47 @@ fn configure_style(ctx: &egui::Context) {
         } else {
             Color32::from_rgb(23, 66, 133)
         };
-        visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
-        visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
-        visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
+        visuals.extreme_bg_color = if dark {
+            Color32::from_rgb(19, 25, 35)
+        } else {
+            Color32::WHITE
+        };
+        let (idle, hover, active, border, foreground) = if dark {
+            (
+                Color32::from_rgb(39, 49, 64),
+                Color32::from_rgb(51, 65, 84),
+                Color32::from_rgb(46, 77, 116),
+                Color32::from_rgb(75, 89, 108),
+                Color32::from_rgb(232, 238, 246),
+            )
+        } else {
+            (
+                Color32::from_rgb(230, 235, 243),
+                Color32::from_rgb(218, 228, 243),
+                Color32::from_rgb(197, 218, 245),
+                Color32::from_rgb(153, 170, 192),
+                Color32::from_rgb(29, 42, 61),
+            )
+        };
+        for (widget, fill) in [
+            (&mut visuals.widgets.inactive, idle),
+            (&mut visuals.widgets.hovered, hover),
+            (&mut visuals.widgets.active, active),
+            (&mut visuals.widgets.open, active),
+        ] {
+            widget.bg_fill = fill;
+            widget.weak_bg_fill = fill;
+            widget.bg_stroke.color = border;
+            widget.fg_stroke.color = foreground;
+            widget.corner_radius = egui::CornerRadius::same(6);
+        }
         ctx.set_visuals_of(theme, visuals);
     }
     ctx.all_styles_mut(|style| {
         style.spacing.item_spacing = egui::vec2(8., 7.);
         style.spacing.button_padding = egui::vec2(10., 6.);
+        style.spacing.interact_size.y = 30.;
+        style.spacing.combo_height = 420.;
     });
 }
 fn icon() -> egui::IconData {
@@ -777,4 +854,36 @@ pub fn smoke(manifest: Option<&OsStr>) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operation_menu_scales_with_viewport() {
+        assert_eq!(operation_menu_height(200.), 210.);
+        assert!(operation_menu_height(720.) > 400.);
+        assert_eq!(operation_menu_height(1440.), 520.);
+    }
+
+    #[test]
+    fn log_belongs_to_executed_operation_after_navigation() {
+        let mut f = Focus::new(Some(Language::English), None, false);
+        let inspect = OPERATIONS
+            .iter()
+            .position(|op| op.verb == "inspect")
+            .unwrap();
+        let create = OPERATIONS
+            .iter()
+            .position(|op| op.verb == "create-swp")
+            .unwrap();
+        f.select(Some(inspect));
+        f.fail("synthetic result".into());
+        f.select(Some(create));
+        assert_eq!(f.log_operation, Some(inspect));
+        assert_eq!(f.log, "synthetic result");
+        assert!(!has_output(inspect));
+        assert!(has_output(create));
+    }
 }

@@ -44,19 +44,6 @@ impl Category {
         };
         l.text(en, ru)
     }
-    pub fn mark(self) -> &'static str {
-        match self {
-            Self::All => "≡",
-            Self::Inspect => "◉",
-            Self::Build => "◆",
-            Self::Export => "↗",
-            Self::Modules => "▤",
-            Self::Forms => "▣",
-            Self::References => "↔",
-            Self::Diagnostics => "✓",
-            Self::Office => "▧",
-        }
-    }
 }
 pub fn category(verb: &str) -> Option<Category> {
     Some(match verb {

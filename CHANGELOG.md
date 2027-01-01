@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.24-alpha.1
+
+- Focus UI: viewport-sized operation menus with filter-specific popup state and visible result counts; consistent control contrast and readable navigation without missing glyphs. Identify the operation that produced the last log, preserve it when navigating, and distinguish read-only commands from new-output commands.
+- Form designer: move the preview ahead of advanced geometry and save controls, add fit and 100% zoom, adapt canvas scrolling to viewport size, and identify captionless buttons without pretending to render their binary pictures. No VBA execution or change to the format writer; native MSForms fidelity and host acceptance remain pending.
+- Add regression tests for menu size, operation log attribution and form fit. Desktop validation remains required.
+
 ## 0.9.23-alpha.1
 
 - Packaging fix: explicitly decode Cargo metadata and command output as UTF-8 on Windows; include the AI guide in distributable archives. Regression tests cover non-ASCII metadata on an ANSI locale.
