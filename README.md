@@ -4,7 +4,11 @@
 
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Status: 0.9.23-alpha.1 — experimental SWP creation, Office package adapter, references, local diagnostics, repeatability checks and cross-platform Focus GUI with experimental form geometry editing flat-form Toolbox and bounded text and appearance properties, staged multi-edit sessions and experimental blank UserForm creation; workspace procedure navigation, search results and lexical completion; integrated workspace UserForm designer, source-tree reopening, bounded project history, local comparison and explicit checksummed session checkpoints, staged reference edits and named structural comparison; not a VBA compiler.**
+**Development status: 0.9.25-alpha.1 workspace version; project-first IDE modernization targeting 0.9.26-alpha.1. Experimental VBA inspection, extraction, rebuilding and form editing; not a VBA compiler.**
+
+## IDE modernization
+
+The project-first workspace provides component navigation, tabbed source editing, optional AI assistance and integrated experimental UserForm editing. See the [IDE roadmap](docs/IDE_ROADMAP.md) and [unreleased changes](CHANGELOG.md) for scope and validation status. SOLIDWORKS is the primary target; Excel, Word and AutoCAD are secondary roadmap targets. PowerPoint and Access are deferred for further development; existing format capabilities are retained.
 
 ## Current scope
 
