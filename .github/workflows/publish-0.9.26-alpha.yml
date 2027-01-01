@@ -1,0 +1,54 @@
+name: Publish 0.9.26 alpha
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: publish-0.9.26-alpha.1
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Verify target version and release absence
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+          grep -Fx 'version = "0.9.26-alpha.1"' Cargo.toml || exit 0
+          if gh release view v0.9.26-alpha.1 >/dev/null 2>&1; then exit 0; fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        if: steps.gate.outputs.publish == 'true'
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          pattern: vba-builder-*-package
+          path: packages
+      - name: Verify and publish packages
+        if: steps.gate.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          mkdir release-assets
+          for os in windows-latest ubuntu-latest macos-latest; do
+            dir="packages/vba-builder-${os}-package"
+            test -d "$dir"
+            (cd "$dir" && sha256sum -c SHA256SUMS.txt)
+            find "$dir" -maxdepth 1 -type f \( -name '*.zip' -o -name '*.tar.gz' \) -exec cp -n {} release-assets/ \;
+          done
+          test "$(find release-assets -type f | wc -l)" -ge 3
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          gh release create v0.9.26-alpha.1 release-assets/* --target "$TARGET" --prerelease --title "VBA Builder 0.9.26-alpha.1" --notes "Project-first IDE modernization. Published only after successful Windows, Linux and macOS CI. Experimental alpha; native SOLIDWORKS acceptance and visual UserForm fidelity remain unverified. See CHANGELOG.md."
