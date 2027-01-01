@@ -203,19 +203,18 @@ impl Focus {
             }
         }
         egui::TopBottomPanel::top("focus_header").show(ctx, |ui| {
-            ui.add_space(5.);
             ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(egui::vec2(34., 34.), egui::Sense::hover());
+                let (r, _) = ui.allocate_exact_size(egui::vec2(22., 22.), egui::Sense::hover());
                 let p = ui.painter();
-                p.rect_filled(r, 7., Color32::from_rgb(25, 92, 198));
+                p.rect_filled(r, 4., Color32::from_rgb(25, 92, 198));
                 p.text(
                     r.center(),
                     egui::Align2::CENTER_CENTER,
                     "V",
-                    egui::FontId::proportional(24.),
+                    egui::FontId::proportional(16.),
                     Color32::WHITE,
                 );
-                ui.heading("VBA Builder");
+                ui.strong("VBA Builder");
                 ui.label(RichText::new(env!("CARGO_PKG_VERSION")).weak());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_enabled_ui(!busy, |ui| {
@@ -262,7 +261,6 @@ impl Focus {
                     });
                 });
             });
-            ui.add_space(5.);
         });
         egui::TopBottomPanel::bottom("focus_status").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
