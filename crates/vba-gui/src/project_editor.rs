@@ -57,6 +57,7 @@ pub struct ProjectEditor {
     new_project_requested: bool,
     structure_requested: bool,
     properties_open: bool,
+    ai_sidebar: bool,
     input: String,
     output: String,
     work: Option<Arc<Workspace>>,
@@ -504,11 +505,17 @@ impl ProjectEditor {
             t("changed", "изменено")
         ));
         ui.add_enabled_ui(!busy, |ui| {
-            if let Some(next) = self.ai.ui(ui, lang, &work, &self.drafts, self.selected, self.baseline.as_deref()) {
-                self.record_revision();
-                self.drafts = next;
-                self.message = t("Reviewed AI drafts applied; rebuild and host testing required.", "Проверенные черновики ИИ применены; требуется пересборка и проверка в хосте.").into();
-                return;
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.ai_sidebar, t("AI assistant", "ИИ-ассистент"));
+                ui.checkbox(&mut self.properties_open, t("Properties", "Свойства"));
+            });
+            if self.ai_sidebar && ui.available_width() < 1000. {
+                if let Some(next) = self.ai.ui(ui, lang, &work, &self.drafts, self.selected, self.baseline.as_deref()) {
+                    self.record_revision();
+                    self.drafts = next;
+                    self.message = t("Reviewed AI drafts applied; rebuild and host testing required.", "Проверенные черновики ИИ применены; требуется пересборка и проверка в хосте.").into();
+                    return;
+                }
             }
             let mut history_action = None;
             ui.horizontal_wrapped(|ui| {
@@ -669,6 +676,8 @@ impl ProjectEditor {
                     });
             }
             ui.horizontal_top(|ui| {
+                let wide_ai = self.ai_sidebar && ui.available_width() >= 1000.;
+                let ai_width = if wide_ai { 300. } else { 0. };
                 let tree_width = (ui.available_width() * 0.25).clamp(150., 280.);
                 ui.vertical(|ui| {
                     ui.set_width(tree_width);
@@ -779,7 +788,7 @@ impl ProjectEditor {
                 });
                 ui.separator();
                 ui.vertical(|ui| {
-                    ui.set_width(ui.available_width());
+                    ui.set_width((ui.available_width() - ai_width - if wide_ai { 16. } else { 0. }).max(200.));
                     let mut close = None;
                     ui.horizontal_wrapped(|ui| {
                         for &i in &self.tabs {
@@ -953,6 +962,23 @@ impl ProjectEditor {
                     }
 
                 });
+                if wide_ai && self.worker.is_none() {
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.set_width(ai_width);
+                        ui.strong(t("AI assistant", "ИИ-ассистент"));
+                        egui::ScrollArea::vertical().id_salt("workspace_ai_sidebar")
+                            .max_height((ui.ctx().screen_rect().height() * 0.65).max(240.))
+                            .show(ui, |ui| {
+                                if let Some(next) = self.ai.ui(ui, lang, &work, &self.drafts, self.selected, self.baseline.as_deref()) {
+                                    self.record_revision();
+                                    self.drafts = next;
+                                    self.message = t("Reviewed AI drafts applied; rebuild and host testing required.", "Проверенные черновики ИИ применены; требуется пересборка и проверка в хосте.").into();
+                                    return;
+                                }
+                            });
+                    });
+                }
             });
             ui.separator();
             ui.horizontal(|ui| {
