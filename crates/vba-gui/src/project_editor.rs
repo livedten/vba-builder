@@ -663,6 +663,7 @@ impl ProjectEditor {
                     ui.set_width(tree_width);
                     ui.strong(t("Project explorer", "Дерево проекта"));
                     let mut select = None;
+                    let mut design = None;
                     egui::ScrollArea::vertical()
                         .id_salt("workspace_tree")
                         .max_height((ui.ctx().screen_rect().height() * 0.55).max(240.))
@@ -702,18 +703,48 @@ impl ProjectEditor {
                                             if !self.query.is_empty() {
                                                 label.push_str(&format!(" ({count})"));
                                             }
-                                            if ui
-                                                .selectable_label(self.selected == Some(i), label)
-                                                .clicked()
-                                            {
+                                            let response = ui.selectable_label(self.selected == Some(i), label);
+                                            if response.clicked() {
                                                 select = Some(i);
                                             }
+                                            if response.double_clicked() && c.kind == Kind::Form && c.editable {
+                                                design = Some(i);
+                                            }
+                                            response.context_menu(|ui| {
+                                                if ui.button(t("Open code", "Открыть код")).clicked() {
+                                                    select = Some(i);
+                                                    ui.close_menu();
+                                                }
+                                                if c.kind == Kind::Form && c.editable
+                                                    && ui.button(t("Open designer", "Открыть конструктор")).clicked()
+                                                {
+                                                    design = Some(i);
+                                                    ui.close_menu();
+                                                }
+                                            });
                                         }
                                     });
                             }
                         });
+                    egui::CollapsingHeader::new(t("References", "Ссылки"))
+                        .show(ui, |ui| {
+                            for reference in work.references() {
+                                ui.label(reference.name.as_deref().unwrap_or("(unnamed)"));
+                            }
+                        });
                     if let Some(i) = select {
                         self.open_tab(i);
+                    }
+                    if let Some(i) = design {
+                        self.open_tab(i);
+                        let drafts = self.drafts.clone();
+                        let work = work.clone();
+                        self.start(move || {
+                            work.validate_drafts(&drafts).map_err(|e| e.to_string())?;
+                            work.edit_form(i, drafts.get(&i).map(String::as_str))
+                                .map(|session| JobResult::Design(i, Arc::new(session)))
+                                .map_err(|e| e.to_string())
+                        });
                     }
 
                 });
