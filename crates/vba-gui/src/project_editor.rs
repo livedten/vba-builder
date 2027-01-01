@@ -354,47 +354,6 @@ impl ProjectEditor {
             }
         }
         let busy = self.worker.is_some();
-        if let Some((index, designer)) = &mut self.designer {
-            let index = *index;
-            if ui
-                .add_enabled(
-                    !busy && !designer.busy(),
-                    egui::Button::new(t(
-                        "Return to project (discard this form session)",
-                        "Вернуться к проекту (отбросить изменения формы)",
-                    )),
-                )
-                .clicked()
-            {
-                self.designer = None;
-                return;
-            }
-            if !self.message.is_empty() {
-                ui.label(&self.message);
-            }
-            if busy {
-                ui.spinner();
-            }
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.push_id(("workspace_designer", self.generation, index), |ui| {
-                    designer.ui(ui, lang)
-                });
-            });
-            if !busy
-                && let Some(session) = designer.take_ready()
-                && let Some(work) = self.work.clone()
-            {
-                let mut others = self.drafts.clone();
-                others.remove(&index);
-                let name = session.preview().name.clone();
-                self.start(move || {
-                    work.stage_form(index, &session, &others)
-                        .map(|w| JobResult::Stage(Arc::new(w), Some(name)))
-                        .map_err(|e| e.to_string())
-                });
-            }
-            return;
-        }
         let show_file = self.work.is_none();
         if self.new_project_requested && !show_file {
             self.file_panel = true;
@@ -571,7 +530,7 @@ impl ProjectEditor {
                 });
             });
         } else {
-            ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(self.designer.is_none() && !busy, |ui| ui.horizontal_wrapped(|ui| {
                 ui.menu_button(t("File", "Файл"), |ui| {
                     if ui.button(t("Open project…", "Открыть проект…")).clicked() {
                         self.file_panel = true;
@@ -602,8 +561,8 @@ impl ProjectEditor {
                 if ui.button(t("Search", "Поиск")).clicked() {
                     self.search_panel = !self.search_panel;
                 }
-            });
-            if self.file_panel {
+            }));
+            if self.file_panel && self.designer.is_none() {
                 egui::Window::new(t("Project files", "Файлы проекта"))
                     .collapsible(false)
                     .show(ui.ctx(), |ui| {
@@ -801,7 +760,7 @@ impl ProjectEditor {
             t("changed", "изменено")
         ));
         ui.add_enabled_ui(!busy, |ui| {
-            if self.ai_sidebar && ui.available_width() < 1000. {
+            if self.designer.is_none() && self.ai_sidebar && ui.available_width() < 1000. {
                 if let Some(next) = self.ai.ui(ui, lang, &work, &self.drafts, self.selected, self.baseline.as_deref()) {
                     self.record_revision();
                     self.drafts = next;
@@ -810,7 +769,8 @@ impl ProjectEditor {
                 }
             }
             let mut history_action = None;
-            if !ui.ctx().wants_keyboard_input() {
+            let designing = self.designer.is_some();
+            if !designing && !ui.ctx().wants_keyboard_input() {
                 if ui.input(|input| input.key_pressed(egui::Key::Z) && input.modifiers.command && !input.modifiers.shift) && !self.undo.is_empty() {
                     history_action = Some(false);
                 }
@@ -819,8 +779,8 @@ impl ProjectEditor {
                 }
             }
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(!self.undo.is_empty(), egui::Button::new(format!("{} ({})", t("Undo", "Отменить"), self.undo.len()))).clicked() { history_action = Some(false); }
-                if ui.add_enabled(!self.redo.is_empty(), egui::Button::new(format!("{} ({})", t("Redo", "Повторить"), self.redo.len()))).clicked() { history_action = Some(true); }
+                if ui.add_enabled(!designing && !self.undo.is_empty(), egui::Button::new(format!("{} ({})", t("Undo", "Отменить"), self.undo.len()))).clicked() { history_action = Some(false); }
+                if ui.add_enabled(!designing && !self.redo.is_empty(), egui::Button::new(format!("{} ({})", t("Redo", "Повторить"), self.redo.len()))).clicked() { history_action = Some(true); }
 
             });
             if let Some(redo) = history_action {
@@ -830,7 +790,7 @@ impl ProjectEditor {
             }
             if work.staged() { ui.label(t("Staged snapshot; source export includes its matching template.", "Изменённый снимок; экспорт исходников включает соответствующий шаблон.")); }
             if self.structure_requested { self.management_panel = true; }
-            if self.management_panel {
+            if self.management_panel && !designing {
                 egui::Window::new(t("Project management", "Управление проектом"))
                     .default_width(560.)
                     .show(ui.ctx(), |ui| {
@@ -930,7 +890,7 @@ impl ProjectEditor {
 
                     });
             }
-            if self.search_panel {
+            if self.search_panel && !designing {
                 egui::Window::new(t("Search and replace", "Поиск и замена"))
                     .default_width(520.)
                     .show(ui.ctx(), |ui| {
@@ -993,7 +953,7 @@ impl ProjectEditor {
             }
             if self.worker.is_some() { return; }
             ui.horizontal_top(|ui| {
-                let wide_ai = self.ai_sidebar && ui.available_width() >= 1000.;
+                let wide_ai = !designing && self.ai_sidebar && ui.available_width() >= 1000.;
                 let ai_width = if wide_ai { 300. } else { 0. };
                 ui.vertical(|ui| {
                     ui.set_width(32.);
@@ -1017,7 +977,7 @@ impl ProjectEditor {
                 if self.explorer_width <= 0. { self.explorer_width = 240.; }
                 let tree_width = self.explorer_width.clamp(150., (ui.available_width() * 0.45).max(150.));
                 if !self.explorer_hidden {
-                ui.vertical(|ui| {
+                ui.add_enabled_ui(!designing, |ui| ui.vertical(|ui| {
                     ui.set_width(tree_width);
                     ui.strong(t("Project explorer", "Дерево проекта"));
                     ui.horizontal(|ui| {
@@ -1150,7 +1110,7 @@ impl ProjectEditor {
                         });
                     }
 
-                });
+                }));
                 if self.worker.is_some() {
                     return;
                 }
@@ -1166,6 +1126,47 @@ impl ProjectEditor {
                 }
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - ai_width - if wide_ai { 16. } else { 0. }).max(200.));
+        if let Some((index, designer)) = &mut self.designer {
+            let index = *index;
+            if ui
+                .add_enabled(
+                    !busy && !designer.busy(),
+                    egui::Button::new(t(
+                        "Code (discard this form session)",
+                        "Код (отбросить изменения формы)",
+                    )),
+                )
+                .clicked()
+            {
+                self.designer = None;
+                return;
+            }
+            if !self.message.is_empty() {
+                ui.label(&self.message);
+            }
+            if busy {
+                ui.spinner();
+            }
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.push_id(("workspace_designer", self.generation, index), |ui| {
+                    designer.ui(ui, lang)
+                });
+            });
+            if !busy
+                && let Some(session) = designer.take_ready()
+                && let Some(work) = self.work.clone()
+            {
+                let mut others = self.drafts.clone();
+                others.remove(&index);
+                let name = session.preview().name.clone();
+                self.start(move || {
+                    work.stage_form(index, &session, &others)
+                        .map(|w| JobResult::Stage(Arc::new(w), Some(name)))
+                        .map_err(|e| e.to_string())
+                });
+            }
+            return;
+        }
                     if self.tabs.len() > 1 {
                         let direction = ui.input(|input| {
                             if input.modifiers.ctrl && input.key_pressed(egui::Key::Tab) {
@@ -1261,7 +1262,7 @@ impl ProjectEditor {
                                 });
                         }
                         if c.kind == Kind::Form && c.editable
-                            && ui.button(t("Open form designer", "Открыть конструктор формы")).clicked()
+                            && ui.button(t("Designer", "Конструктор")).clicked()
                         {
                             let drafts = self.drafts.clone();
                             let work = work.clone();
@@ -1403,7 +1404,16 @@ impl ProjectEditor {
                 return;
             }
             let mut action = None;
-            if self.build_panel {
+            if !designing {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(t("Validate", "Проверить")).clicked() { action = Some(0); }
+                    if ui.button(t("Save SWP as…", "Сохранить SWP как…")).clicked() && let Some(path) = rfd::FileDialog::new().add_filter("VBA project", &["swp"]).set_file_name("project-edited.swp").save_file() {
+                        if path.exists() { self.message = t("Choose a new file; overwriting is disabled.", "Выберите новый файл: перезапись запрещена.").into(); }
+                        else { self.output = path.to_string_lossy().into_owned(); action = Some(2); }
+                    }
+                });
+            }
+            if self.build_panel && !designing {
                 egui::Window::new(t("Build and export", "Сборка и экспорт"))
                     .open(&mut self.build_panel)
                     .default_width(620.)
