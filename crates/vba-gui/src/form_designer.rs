@@ -314,14 +314,108 @@ fn next_control(
     })
 }
 
+const PAGE_HEADER: f32 = 18.;
+
+fn page_tabs(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    labels: &[String],
+) -> Vec<egui::Rect> {
+    let font = egui::FontId::proportional(11.);
+    let mut x = rect.left();
+    let mut tabs = Vec::new();
+    for label in labels {
+        let width = painter
+            .layout_no_wrap(label.clone(), font.clone(), Color32::DARK_GRAY)
+            .size()
+            .x
+            + 12.;
+        tabs.push(egui::Rect::from_min_size(
+            egui::pos2(x, rect.top()),
+            egui::vec2(width, PAGE_HEADER),
+        ));
+        x += width;
+        if x >= rect.right() {
+            break;
+        }
+    }
+    tabs
+}
+
+fn displayed_children(
+    data: &ContainerPreview,
+    page: usize,
+) -> &[vba_core::vbeform::ContainerChild] {
+    if data.page_labels.is_empty() {
+        &data.children
+    } else {
+        data.children
+            .get(page)
+            .and_then(|c| c.container.as_ref())
+            .map_or(&[], |page| page.children.as_slice())
+    }
+}
+
+fn child_rect(
+    child: &vba_core::vbeform::ContainerChild,
+    rect: egui::Rect,
+    factor: f32,
+    has_tabs: bool,
+    draft: Option<&NestedDraft>,
+) -> Option<egui::Rect> {
+    let pos = child.control.position?;
+    let size = child.control.size.or_else(|| child.container.as_ref().map(|c| c.size))?;
+    let [x, y, w, h] = draft.map_or([pos[0], pos[1], size[0], size[1]], |d| d.geometry);
+    let offset = if has_tabs { PAGE_HEADER } else { 0. };
+    let surface = egui::Rect::from_min_max(rect.min + egui::vec2(0., offset), rect.max);
+    let bounds = egui::Rect::from_min_size(
+        surface.min + egui::vec2(x as f32, y as f32) * factor,
+        egui::vec2(w as f32, h as f32) * factor,
+    )
+    .intersect(surface);
+    bounds.is_positive().then_some(bounds)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContainerHit {
+    Page(usize),
+    Child(usize),
+    Background,
+}
+
+fn container_hit(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    data: &ContainerPreview,
+    factor: f32,
+    state: &NestedPanel,
+    point: egui::Pos2,
+) -> ContainerHit {
+    if !rect.contains(point) {
+        return ContainerHit::Background;
+    }
+    for (i, tab) in page_tabs(painter, rect, &data.page_labels).iter().enumerate() {
+        if tab.contains(point) {
+            return ContainerHit::Page(i);
+        }
+    }
+    for (i, child) in displayed_children(data, state.page).iter().enumerate().rev() {
+        if child_rect(child, rect, factor, !data.page_labels.is_empty(), state.draft.as_ref().filter(|d| d.index == i))
+            .is_some_and(|r| r.contains(point))
+        {
+            return ContainerHit::Child(i);
+        }
+    }
+    ContainerHit::Background
+}
+
 fn paint_container(
     painter: &egui::Painter,
     rect: egui::Rect,
     data: &ContainerPreview,
     factor: f32,
     depth: usize,
-    active_page: usize,
-    selected_child: Option<usize>,
+    state: Option<&NestedPanel>,
 ) {
     if depth >= 8 || !rect.is_positive() {
         return;
@@ -335,8 +429,8 @@ fn paint_container(
         egui::StrokeKind::Inside,
     );
     let font = egui::FontId::proportional(11.);
-    let mut origin = rect.min;
-    let children = if data.page_labels.is_empty() {
+    let active_page = state.map_or(0, |s| s.page);
+    if data.page_labels.is_empty() {
         if let Some(caption) = &data.caption {
             p.text(
                 rect.left_top() + egui::vec2(4., 1.),
@@ -346,16 +440,9 @@ fn paint_container(
                 Color32::DARK_GRAY,
             );
         }
-        &data.children
     } else {
-        let mut x = rect.left();
-        for (i, label) in data.page_labels.iter().enumerate() {
-            let width = p
-                .layout_no_wrap(label.clone(), font.clone(), Color32::DARK_GRAY)
-                .size()
-                .x
-                + 12.;
-            let tab = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, 18.));
+        for (i, tab) in page_tabs(&p, rect, &data.page_labels).into_iter().enumerate() {
+            let label = &data.page_labels[i];
             p.rect_filled(
                 tab,
                 2.,
@@ -378,42 +465,18 @@ fn paint_container(
                 font.clone(),
                 Color32::DARK_GRAY,
             );
-            x += width;
-            if x >= rect.right() {
-                break;
-            }
         }
-        origin.y += 18.;
-        // The selected design page is independent of the persisted runtime value.
-        data.children
-            .get(active_page)
-            .and_then(|c| c.container.as_ref())
-            .map_or(&data.children, |page| &page.children)
-    };
-    for (index, child) in children.iter().enumerate() {
-        let Some(pos) = child.control.position else {
+    }
+    for (index, child) in displayed_children(data, active_page).iter().enumerate() {
+        let draft = state.and_then(|s| s.draft.as_ref()).filter(|d| d.index == index);
+        let Some(cr) = child_rect(child, rect, factor, !data.page_labels.is_empty(), draft) else {
             continue;
         };
-        let Some(size) = child
-            .control
-            .size
-            .or_else(|| child.container.as_ref().map(|v| v.size))
-        else {
-            continue;
-        };
-        let cr = egui::Rect::from_min_size(
-            origin + egui::vec2(pos[0] as f32, pos[1] as f32) * factor,
-            egui::vec2(size[0] as f32, size[1] as f32) * factor,
-        )
-        .intersect(rect);
-        if !cr.is_positive() {
-            continue;
-        }
         if let Some(container) = &child.container {
-            paint_container(&p, cr, container, factor, depth + 1, 0, None);
+            paint_container(&p, cr, container, factor, depth + 1, None);
         } else {
             let q = p.with_clip_rect(cr.intersect(p.clip_rect()));
-            let style = child.style.as_ref();
+            let style = draft.and_then(|d| d.style.as_ref()).or(child.style.as_ref());
             let fg = style
                 .and_then(|s| s.fore_color)
                 .and_then(rgb_color)
@@ -427,10 +490,10 @@ fn paint_container(
                     )
                 },
             );
-            let label = child
-                .control
-                .caption
-                .as_deref()
+            let label = draft
+                .filter(|_| child.text_property.is_some())
+                .map(|d| d.text.as_str())
+                .or(child.control.caption.as_deref())
                 .or(child.control.value.as_deref())
                 .unwrap_or("");
             if child.control.kind() != "Label" || back.is_some() {
@@ -483,7 +546,7 @@ fn paint_container(
                 );
             }
         }
-        if selected_child == Some(index) {
+        if state.is_some_and(|s| s.selected == Some(index)) {
             p.rect_stroke(
                 cr,
                 2.,
@@ -501,6 +564,7 @@ struct NestedPanel {
     selected: Option<usize>,
     draft: Option<NestedDraft>,
     confirm_remove: bool,
+    drag: Option<DragGesture>,
 }
 struct NestedDraft {
     index: usize,
@@ -510,6 +574,76 @@ struct NestedDraft {
 }
 
 impl NestedPanel {
+    fn bind(&mut self, name: &str) {
+        if self.root_name != name {
+            *self = Self {
+                root_name: name.to_owned(),
+                ..Default::default()
+            };
+        }
+    }
+
+    fn select_hit(&mut self, hit: ContainerHit, pending: bool) {
+        if pending {
+            return;
+        }
+        let (page, selected) = match hit {
+            ContainerHit::Page(page) => (page, None),
+            ContainerHit::Child(index) => (self.page, Some(index)),
+            ContainerHit::Background => (self.page, None),
+        };
+        if self.page != page || self.selected != selected {
+            self.page = page;
+            self.selected = selected;
+            self.draft = None;
+            self.confirm_remove = false;
+        }
+    }
+
+    fn start_drag(&mut self, data: &ContainerPreview, index: usize) {
+        let Some(child) = displayed_children(data, self.page).get(index) else {
+            return;
+        };
+        if !editable(&child.control) {
+            return;
+        }
+        if self.draft.as_ref().is_none_or(|d| d.index != index) {
+            let (Some(pos), Some(size)) = (child.control.position, child.control.size) else {
+                return;
+            };
+            let text = match child.text_property {
+                Some(TextProperty::Caption) => child.control.caption.as_deref(),
+                Some(TextProperty::Value) => child.control.value.as_deref(),
+                None => None,
+            };
+            self.draft = Some(NestedDraft {
+                index,
+                geometry: [pos[0], pos[1], size[0], size[1]],
+                text: text.unwrap_or("").to_owned(),
+                style: child.style.clone(),
+            });
+        }
+        if let Some(d) = &self.draft {
+            self.drag = Some(DragGesture::new(index, [d.geometry[0], d.geometry[1]]));
+        }
+    }
+
+    fn advance_drag(&mut self, delta: egui::Vec2, grid: Option<i32>) -> bool {
+        let (Some(gesture), Some(draft)) = (&mut self.drag, &mut self.draft) else {
+            return false;
+        };
+        if gesture.index != draft.index {
+            return false;
+        }
+        let pos = gesture.advance([f64::from(delta.x), f64::from(delta.y)], grid);
+        if !valid_geometry(pos, [draft.geometry[2], draft.geometry[3]]) {
+            return false;
+        }
+        let changed = draft.geometry[..2] != pos;
+        draft.geometry[..2].copy_from_slice(&pos);
+        changed
+    }
+
     fn pending(
         &self,
         session: &LayoutSession,
@@ -573,12 +707,7 @@ fn nested_panel(
     let t = |en, ru| lang.text(en, ru);
     let data = session.container(root)?;
     let name = &session.preview().controls.get(root)?.name;
-    if state.root_name != *name {
-        *state = NestedPanel {
-            root_name: name.clone(),
-            ..Default::default()
-        };
-    }
+    state.bind(name);
     let pending = state.pending(session, root).is_some();
     ui.strong(t("Container", "Контейнер"));
     if !data.page_labels.is_empty() {
@@ -1025,6 +1154,7 @@ impl Designer {
                             self.nested.draft = None;
                             self.nested.selected = None;
                             self.nested.confirm_remove = false;
+                            self.nested.drag = None;
                             self.code.load(self.session.as_deref());
                             self.saved = result.saved;
                             self.unsaved = !result.saved;
@@ -1340,6 +1470,7 @@ impl Designer {
         // the panel must not merge a subsequent drag into the same undo entry.
         if !ui.input(|i| i.pointer.primary_down()) {
             self.drag = None;
+            self.nested.drag = None;
         }
         ui.separator();
         ui.horizontal_wrapped(|ui| {
@@ -1519,13 +1650,55 @@ impl Designer {
                                 ui.id().with(("preview_control", i)),
                                 if self.placing || saving {
                                     egui::Sense::hover()
-                                } else if can_edit && editable(c) {
+                                } else if can_edit && (editable(c) || (container.is_some() && structure_supported)) {
                                     egui::Sense::click_and_drag()
                                 } else {
                                     egui::Sense::click()
                                 },
                             )
                             .on_hover_text(format!("{} ({})", c.name, c.kind()));
+                        if let Some(container) = container {
+                            if !saving && !self.placing && (!draft_dirty || self.selected == Some(i)) {
+                                if resp.clicked() || resp.drag_started() {
+                                    self.selected = Some(i);
+                                    self.nested.bind(&c.name);
+                                    let point = if resp.drag_started() {
+                                        ui.input(|input| input.pointer.press_origin())
+                                    } else {
+                                        resp.interact_pointer_pos()
+                                    };
+                                    if let Some(point) = point {
+                                        let hit = container_hit(&painter, cr, container, factor, &self.nested, point);
+                                        let pending = self.session.as_deref().is_some_and(|s| self.nested.pending(s, i).is_some());
+                                        if resp.clicked() {
+                                            self.nested.select_hit(hit, pending);
+                                        } else if structure_supported && let ContainerHit::Child(index) = hit {
+                                            self.nested.select_hit(hit, pending);
+                                            if self.nested.selected == Some(index) {
+                                                self.nested.start_drag(container, index);
+                                            }
+                                        }
+                                    }
+                                }
+                                if resp.dragged() && structure_supported && self.selected == Some(i) && self.nested.root_name == c.name {
+                                    let delta = if resp.drag_started() {
+                                        ui.input(|input| input.pointer.press_origin().zip(input.pointer.interact_pos()))
+                                            .map_or(resp.drag_delta(), |(start, end)| end - start)
+                                    } else {
+                                        resp.drag_delta()
+                                    };
+                                    if self.nested.advance_drag(delta / factor, self.snap_grid.then(|| grid_step(self.grid_pt))) {
+                                        self.saved = false;
+                                    }
+                                }
+                            }
+                            let state = (self.selected == Some(i) && self.nested.root_name == c.name).then_some(&self.nested);
+                            paint_container(&painter, cr, container, factor, 0, state);
+                            if self.selected == Some(i) {
+                                painter.rect_stroke(cr, 2., egui::Stroke::new(2_f32, Color32::from_rgb(25, 92, 198)), egui::StrokeKind::Inside);
+                            }
+                            continue;
+                        }
                         if (resp.clicked() || resp.dragged())
                             && (!draft_dirty || self.selected == Some(i))
                         {
@@ -1556,15 +1729,6 @@ impl Designer {
                                     self.saved = false;
                                 }
                             }
-                        }
-                        if let Some(container) = container {
-                            let page = if self.selected == Some(i) && self.nested.root_name == c.name { self.nested.page } else { 0 };
-                            let child = if self.selected == Some(i) && self.nested.root_name == c.name { self.nested.selected } else { None };
-                            paint_container(&painter, cr, container, factor, 0, page, child);
-                            if self.selected == Some(i) {
-                                painter.rect_stroke(cr, 2., egui::Stroke::new(2_f32, Color32::from_rgb(25, 92, 198)), egui::StrokeKind::Inside);
-                            }
-                            continue;
                         }
                         let p = painter.with_clip_rect(cr.intersect(painter.clip_rect()));
                         let label = c.kind() == "Label";
@@ -2397,6 +2561,54 @@ mod tests {
     }
 
     #[test]
+    fn canvas_selects_pages_and_moves_child_in_container_coordinates() {
+        let session = LayoutSession::blank("Demo", "Demo", [6000, 4000], false, 1251)
+            .unwrap()
+            .stage_structure(&StructureEdit::Add {
+                kind: ToolboxControl::MultiPage,
+                name: "MultiPage1".into(),
+                position: [100, 100],
+                size: [3200, 2400],
+            })
+            .unwrap();
+        let target = ContainerTarget { root: 0, page: Some(1) };
+        let session = session.stage_nested(
+            target,
+            &NestedEdit::Structure(StructureEdit::Add {
+                kind: ToolboxControl::Label,
+                name: "Label1".into(),
+                position: [100, 100],
+                size: [1000, 400],
+            }),
+        ).unwrap();
+        let data = session.container(0).unwrap();
+        let mut state = NestedPanel::default();
+        state.bind("MultiPage1");
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let rect = egui::Rect::from_min_size(egui::pos2(20., 20.), egui::vec2(320., 240.));
+                let tabs = page_tabs(ui.painter(), rect, &data.page_labels);
+                let hit = container_hit(ui.painter(), rect, data, 0.1, &state, tabs[1].center());
+                assert_eq!(hit, ContainerHit::Page(1));
+                state.select_hit(hit, false);
+                let hit = container_hit(ui.painter(), rect, data, 0.1, &state, egui::pos2(40., 50.));
+                assert_eq!(hit, ContainerHit::Child(0));
+                state.select_hit(hit, false);
+                state.start_drag(data, 0);
+                assert!(state.advance_drag(egui::vec2(74., 34.), Some(100)));
+                let (actual, edits) = state.pending(&session, 0).unwrap();
+                assert_eq!(actual, target);
+                state.select_hit(ContainerHit::Page(0), true);
+                assert_eq!(state.page, 1);
+                let stage = session.stage_nested(actual, &edits[0]).unwrap();
+                assert_eq!(stage.nested_surface(target).unwrap().children[0].control.position, Some([200, 100]));
+                assert_eq!(session.nested_surface(target).unwrap().children[0].control.position, Some([100, 100]));
+            });
+        });
+    }
+
+    #[test]
     fn nested_inspector_tracks_page_drafts_and_renders_in_both_languages() {
         let session = LayoutSession::blank("Demo", "Demo", [6000, 4000], false, 1251)
             .unwrap()
@@ -2433,6 +2645,7 @@ mod tests {
                 style: None,
             }),
             confirm_remove: false,
+            drag: None,
         };
         let (target, edits) = editor
             .nested

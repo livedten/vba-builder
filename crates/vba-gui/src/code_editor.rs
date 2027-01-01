@@ -124,7 +124,13 @@ impl CodeEditor {
                     )
                     .clicked()
                 {
-                    match append_handler(&self.draft, &procedure) {
+                    let class = if self.event_form {
+                        None
+                    } else {
+                        control.map(|c| c.class_index)
+                    };
+                    let parameters = event_parameters(class, &self.event);
+                    match append_handler(&self.draft, &procedure, parameters) {
                         Some(next) => {
                             self.draft = next;
                             self.message.clear();
@@ -196,24 +202,38 @@ impl CodeEditor {
     }
 }
 
-// Documented parameterless MSForms events only. In particular MultiPage/TabStrip
-// Click has an index argument and is deliberately omitted rather than guessed.
+// Documented MSForms event signatures, not generic ActiveX events.
+// https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/queryclose-event
 // https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/click-event
-// https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/change-event
-const FORM_EVENTS: &[&str] = &["Initialize", "Activate", "Deactivate", "Terminate", "Click"];
+// https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/keypress-event
+// https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/beforeupdate-event
+const FORM_EVENTS: &[&str] = &[
+    "Initialize", "Activate", "Deactivate", "Terminate", "Click", "QueryClose",
+];
 
 fn control_events(class: u16) -> &'static [&'static str] {
     match class {
         12 | 14 | 17 | 21 => &["Click"],
-        23 | 18 | 57 => &["Change"],
+        23 => &["Change", "KeyPress", "BeforeUpdate", "AfterUpdate"],
+        18 | 57 => &["Change", "Click"],
         24..=28 => &["Change", "Click"],
-        16 => &["Change", "SpinUp", "SpinDown"],
-        47 => &["Change", "Scroll"],
+        16 => &["Change", "Click", "SpinUp", "SpinDown"],
+        47 => &["Change", "Click", "Scroll"],
         _ => &[],
     }
 }
 
-fn append_handler(body: &str, name: &str) -> Option<String> {
+fn event_parameters(class: Option<u16>, event: &str) -> &'static str {
+    match (class, event) {
+        (None, "QueryClose") => "Cancel As Integer, CloseMode As Integer",
+        (Some(18 | 57), "Click") => "ByVal Index As Long",
+        (Some(23), "KeyPress") => "ByVal KeyANSI As MSForms.ReturnInteger",
+        (Some(23), "BeforeUpdate") => "ByVal Cancel As MSForms.ReturnBoolean",
+        _ => "",
+    }
+}
+
+fn append_handler(body: &str, name: &str, parameters: &str) -> Option<String> {
     if !name.is_ascii()
         || name.len() > 255
         || !name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
@@ -224,7 +244,7 @@ fn append_handler(body: &str, name: &str) -> Option<String> {
     {
         return None;
     }
-    let next = format!("{body}\n\nPrivate Sub {name}()\n    \nEnd Sub\n");
+    let next = format!("{body}\n\nPrivate Sub {name}({parameters})\n    \nEnd Sub\n");
     (next.len() <= LIMIT).then_some(next)
 }
 
@@ -302,27 +322,45 @@ mod tests {
     use super::*;
     #[test]
     fn handlers_are_bounded_and_do_not_duplicate_names() {
-        let code = append_handler("Option Explicit\n", "UserForm_Initialize").unwrap();
+        let code = append_handler("Option Explicit\n", "UserForm_Initialize", "").unwrap();
         assert!(code.contains("Private Sub UserForm_Initialize()"));
-        assert!(append_handler(&code, "userform_initialize").is_none());
-        assert!(append_handler("", "bad name").is_none());
-        assert!(append_handler("", "1bad").is_none());
-        assert!(append_handler("", "").is_none());
-        assert!(append_handler(&"a".repeat(LIMIT), "Button_Click").is_none());
+        assert!(append_handler(&code, "userform_initialize", "").is_none());
+        assert!(append_handler("", "bad name", "").is_none());
+        assert!(append_handler("", "1bad", "").is_none());
+        assert!(append_handler("", "", "").is_none());
+        assert!(append_handler(&"a".repeat(LIMIT), "Button_Click", "").is_none());
     }
     #[test]
-    fn catalog_offers_only_known_parameterless_events() {
+    fn catalog_offers_only_known_events() {
         assert_eq!(control_events(17), ["Click"]);
-        assert_eq!(control_events(23), ["Change"]);
-        assert_eq!(control_events(57), ["Change"]);
-        assert_eq!(control_events(18), ["Change"]);
+        assert!(control_events(23).contains(&"BeforeUpdate"));
+        assert_eq!(control_events(57), ["Change", "Click"]);
+        assert_eq!(control_events(18), ["Change", "Click"]);
         assert!(control_events(16).contains(&"SpinDown"));
         assert!(control_events(47).contains(&"Scroll"));
         assert!(control_events(0x7fff).is_empty());
         for event in control_events(16) {
-            assert!(append_handler("Option Explicit", &format!("SpinButton1_{event}")).is_some());
+            assert!(append_handler("Option Explicit", &format!("SpinButton1_{event}"), "").is_some());
         }
     }
+    #[test]
+    fn signatures_distinguish_form_tabs_and_text_controls() {
+        for (class, name, event, parameters) in [
+            (None, "UserForm", "QueryClose", "Cancel As Integer, CloseMode As Integer"),
+            (Some(57), "MultiPage1", "Click", "ByVal Index As Long"),
+            (Some(18), "TabStrip1", "Click", "ByVal Index As Long"),
+            (Some(23), "TextBox1", "KeyPress", "ByVal KeyANSI As MSForms.ReturnInteger"),
+            (Some(23), "TextBox1", "BeforeUpdate", "ByVal Cancel As MSForms.ReturnBoolean"),
+            (Some(17), "CommandButton1", "Click", ""),
+        ] {
+            let handler = format!("{name}_{event}");
+            assert_eq!(event_parameters(class, event), parameters);
+            assert!(append_handler("", &handler, parameters)
+                .unwrap()
+                .contains(&format!("Private Sub {handler}({parameters})")));
+        }
+    }
+
     #[test]
     fn event_picker_follows_selected_control() {
         let session = LayoutSession::blank("Demo", "Demo", [6000, 4000], false, 1251)

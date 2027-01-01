@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Direct click selection of generated Frame/MultiPage children and MultiPage design tabs; drag selected editable leaf controls in container-local coordinates with optional grid snapping and visible pending geometry, text and appearance. Pending edits block navigation to another child/page until applied or reset. Native containers remain read-only.
+- Extended the form event catalog with explicit QueryClose, indexed MultiPage/TabStrip Click, TextBox KeyPress and BeforeUpdate signatures, and selected additional parameterless events.
+
 - Contextual UserForm event procedure selector for the form, selected root control or selected nested child. Only documented parameterless MSForms handlers are generated; duplicates and oversized drafts are rejected. No VBA execution or compilation is implied.
 
 - Generated Frame and MultiPage pages now support staged leaf control insertion, removal, geometry, supported Caption/Value, colors, font, ListWidth and TabIndex editing. Nested TabStrip shows persisted labels and selected child highlights on the canvas. The inspector selects the design page independently of runtime state. Root-wide IDs and names are verified; nested resource edits carry through FRM/FRX and SWP staging without overwriting the source. Arbitrary native subtrees and parent deletion remain read-only pending verification.
