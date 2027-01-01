@@ -4,7 +4,7 @@
 
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Development status: 0.9.26-alpha.1 workspace version; project-first IDE modernization, publication pending. Experimental VBA inspection, extraction, rebuilding and form editing; not a VBA compiler.**
+**Development status: 0.9.27-alpha.1 workspace version; project-first IDE modernization, publication pending. Experimental VBA inspection, extraction, rebuilding and form editing; not a VBA compiler.**
 
 ## IDE modernization
 
