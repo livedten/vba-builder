@@ -312,6 +312,7 @@ impl ProjectEditor {
             "Автономный VBA / SWP · оригинал неизменен · без выполнения",
         ));
         ui.add_enabled_ui(!busy, |ui| {
+            let mut picked_project = false;
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.input)
@@ -322,6 +323,7 @@ impl ProjectEditor {
                     && let Some(p) = rfd::FileDialog::new().pick_file()
                 {
                     self.input = p.to_string_lossy().into_owned();
+                    picked_project = true;
                 }
             });
             let unsaved = !self.drafts.is_empty() || self.work.as_ref().is_some_and(|w| w.staged());
@@ -334,12 +336,13 @@ impl ProjectEditor {
                     ),
                 );
             }
-            if ui
+            if (ui
                 .add_enabled(
                     !self.input.trim().is_empty() && (!unsaved || self.confirm_discard),
                     egui::Button::new(t("Open project", "Открыть проект")),
                 )
-                .clicked()
+                .clicked() || picked_project)
+                && !self.input.trim().is_empty() && (!unsaved || self.confirm_discard)
             {
                 let path = PathBuf::from(&self.input);
                 self.start(move || {
@@ -433,7 +436,8 @@ impl ProjectEditor {
                     }
                 });
             });
-            egui::CollapsingHeader::new(t("New project", "Новый проект")).show(ui, |ui| {
+            egui::CollapsingHeader::new(t("New project", "Новый проект"))
+                .default_open(self.work.is_none()).show(ui, |ui| {
                 if self.new_name.is_empty() {
                     self.new_name = "NewProject".into();
                 }
@@ -803,7 +807,7 @@ impl ProjectEditor {
                 let mut cursor = None;
                 egui::ScrollArea::both()
                     .id_salt(("workspace_code", self.generation, i))
-                    .max_height(360.)
+                    .max_height((ui.ctx().screen_rect().height() * 0.55).max(240.))
                     .show(ui, |ui| {
                         ui.horizontal_top(|ui| {
                             let lines = body.bytes().filter(|b| *b == b'\n').count() + 1;
