@@ -26,6 +26,7 @@ struct ResultLog {
 }
 struct Focus {
     lang: Language,
+    project_first: bool,
     prefs: Preferences,
     settings: Option<PathBuf>,
     cat: Category,
@@ -62,6 +63,7 @@ impl Focus {
         prefs.language = lang.text("en", "ru").into();
         let mut app = Self {
             lang,
+            project_first: true,
             prefs,
             settings,
             cat: Category::Build,
@@ -295,7 +297,30 @@ impl Focus {
                 }
             });
         });
-        if wide {
+        egui::TopBottomPanel::top("workspace_mode").show(ctx, |ui| {
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let lang = self.lang;
+                    ui.selectable_value(
+                        &mut self.project_first,
+                        true,
+                        lang.text("Project editor", "Редактор проекта"),
+                    );
+                    if ui.button(lang.text("Create SWP", "Создать SWP")).clicked() {
+                        self.project_first = false;
+                        self.cat = Category::Build;
+                        self.query.clear();
+                        self.select(OPERATIONS.iter().position(|op| op.verb == "create-swp"));
+                    }
+                    ui.selectable_value(
+                        &mut self.project_first,
+                        false,
+                        lang.text("Advanced tools", "Дополнительные инструменты"),
+                    );
+                });
+            });
+        });
+        if wide && !self.project_first {
             egui::SidePanel::left("focus_nav")
                 .resizable(false)
                 .exact_width(197.)
@@ -327,7 +352,11 @@ impl Focus {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    self.workspace_ui(ui, ctx, busy, wide);
+                    if self.project_first {
+                        ui.add_enabled_ui(!busy, |ui| self.project_editor.ui(ui, self.lang));
+                    } else {
+                        self.workspace_ui(ui, ctx, busy, wide);
+                    }
                 });
         });
         if self.smoke_window {
