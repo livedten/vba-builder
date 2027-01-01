@@ -71,13 +71,16 @@ impl Library {
             || self.instructions.is_empty()
             || self.instructions.len() > 32
             || self.profiles.iter().any(|p| {
-                p.name.trim().is_empty() || p.name.len() > 120 || p.host.len() > 120
+                p.name.trim().is_empty()
+                    || p.name.len() > 120
+                    || p.host.len() > 120
                     || !(2000..=2100).contains(&p.year)
                     || !matches!(p.binding.as_str(), "late" | "early" | "unspecified")
             })
-            || self.instructions.iter().any(|i| {
-                i.name.trim().is_empty() || i.name.len() > 120 || i.text.len() > 8192
-            })
+            || self
+                .instructions
+                .iter()
+                .any(|i| i.name.trim().is_empty() || i.name.len() > 120 || i.text.len() > 8192)
         {
             return Err("Invalid developer library or size limit exceeded".into());
         }
@@ -123,7 +126,10 @@ fn tokens(line: &str) -> Vec<String> {
             }
         } else if c.is_alphabetic() || c == '_' {
             let mut word = String::from(c);
-            while chars.peek().is_some_and(|x| x.is_alphanumeric() || *x == '_') {
+            while chars
+                .peek()
+                .is_some_and(|x| x.is_alphanumeric() || *x == '_')
+            {
                 word.push(chars.next().expect("peeked"));
             }
             if word.eq_ignore_ascii_case("rem") && result.is_empty() {
@@ -138,9 +144,24 @@ fn tokens(line: &str) -> Vec<String> {
 }
 
 fn declaration(ts: &[String]) -> bool {
-    ts.first().is_some_and(|s| matches!(s.as_str(),
-        "dim" | "private" | "public" | "friend" | "static" | "const" |
-        "sub" | "function" | "property" | "declare" | "redim" | "enum" | "type"))
+    ts.first().is_some_and(|s| {
+        matches!(
+            s.as_str(),
+            "dim"
+                | "private"
+                | "public"
+                | "friend"
+                | "static"
+                | "const"
+                | "sub"
+                | "function"
+                | "property"
+                | "declare"
+                | "redim"
+                | "enum"
+                | "type"
+        )
+    })
 }
 
 fn identifier(s: &str) -> bool {
@@ -151,11 +172,31 @@ fn identifier(s: &str) -> bool {
 // Documented obsolete entries, deliberately not a complete API database.
 // Sources: official SOLIDWORKS API Help, 2025/2026.
 const OBSOLETE: &[(&str, &str, &str)] = &[
-    ("save2", "IModelDoc2.Save3", "https://help.solidworks.com/2026/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IModelDoc2~Save2.html"),
-    ("getcustominfovalue", "IModelDocExtension.CustomPropertyManager", "https://help.solidworks.com/2026/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IModelDoc2~GetCustomInfoValue.html"),
-    ("getcustominfotype", "IModelDocExtension.CustomPropertyManager", "https://help.solidworks.com/2025/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IModelDoc2~GetCustomInfoType.html"),
-    ("getcustominfotype2", "IModelDocExtension.CustomPropertyManager", "https://help.solidworks.com/2025/english/api/sldworksapi/solidworks.interop.sldworks~solidworks.interop.sldworks.imodeldoc2~getcustominfotype2.html"),
-    ("custominfo", "IModelDocExtension.CustomPropertyManager", "https://help.solidworks.com/2025/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IModelDoc2~CustomInfo.html"),
+    (
+        "save2",
+        "IModelDoc2.Save3",
+        "https://help.solidworks.com/2026/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IModelDoc2~Save2.html",
+    ),
+    (
+        "getcustominfovalue",
+        "IModelDocExtension.CustomPropertyManager",
+        "https://help.solidworks.com/2026/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IModelDoc2~GetCustomInfoValue.html",
+    ),
+    (
+        "getcustominfotype",
+        "IModelDocExtension.CustomPropertyManager",
+        "https://help.solidworks.com/2025/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IModelDoc2~GetCustomInfoType.html",
+    ),
+    (
+        "getcustominfotype2",
+        "IModelDocExtension.CustomPropertyManager",
+        "https://help.solidworks.com/2025/english/api/sldworksapi/solidworks.interop.sldworks~solidworks.interop.sldworks.imodeldoc2~getcustominfotype2.html",
+    ),
+    (
+        "custominfo",
+        "IModelDocExtension.CustomPropertyManager",
+        "https://help.solidworks.com/2025/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IModelDoc2~CustomInfo.html",
+    ),
 ];
 
 #[derive(Default)]
@@ -194,7 +235,9 @@ fn analyze(sources: &[(&str, &str)], solidworks: bool) -> Report {
         }
     }
     for (name, body) in sources {
-        let explicit = body.lines().any(|line| tokens(line) == ["option", "explicit"]);
+        let explicit = body
+            .lines()
+            .any(|line| tokens(line) == ["option", "explicit"]);
         if !explicit {
             report.push(format!("{name}: Option Explicit missing / отсутствует"));
         }
@@ -213,7 +256,9 @@ fn analyze(sources: &[(&str, &str)], solidworks: bool) -> Report {
                     } else {
                         report.truncated = true;
                     }
-                    if let Some((_, replacement, url)) = OBSOLETE.iter().find(|r| r.0 == member.as_str()) {
+                    if let Some((_, replacement, url)) =
+                        OBSOLETE.iter().find(|r| r.0 == member.as_str())
+                    {
                         report.push(format!(
                             "{at}: .{member} -> {replacement} (possible obsolete API / возможно устаревший API) | {url}"
                         ));
@@ -232,17 +277,33 @@ fn analyze(sources: &[(&str, &str)], solidworks: bool) -> Report {
                 && (first == "call" && ts.get(offset + 1).is_none_or(|s| s != ".")
                     || ts.get(offset + 1).is_some_and(|s| s == "="))
                 && !known.contains(word)
-                && !matches!(word.as_str(), "me" | "debug" | "msgbox" | "inputbox" | "shell" | "doevents" | "print" | "true" | "false")
+                && !matches!(
+                    word.as_str(),
+                    "me" | "debug"
+                        | "msgbox"
+                        | "inputbox"
+                        | "shell"
+                        | "doevents"
+                        | "print"
+                        | "true"
+                        | "false"
+                )
             {
-                report.push(format!("{at}: {word} — possible unresolved variable/procedure / возможно не объявлено"));
+                report.push(format!(
+                    "{at}: {word} — possible unresolved variable/procedure / возможно не объявлено"
+                ));
             }
             if solidworks {
                 for (i, word) in ts.iter().enumerate() {
-                    if word.starts_with("sw") && word.contains('_') && identifier(word)
+                    if word.starts_with("sw")
+                        && word.contains('_')
+                        && identifier(word)
                         && !known.contains(word)
                         && (i == 0 || ts[i - 1] != ".")
                     {
-                        report.push(format!("{at}: {word} — check external constant / проверьте внешнюю константу"));
+                        report.push(format!(
+                            "{at}: {word} — check external constant / проверьте внешнюю константу"
+                        ));
                     }
                 }
             }
@@ -298,7 +359,12 @@ pub fn line_diff(before: &str, after: &str) -> String {
         }
     } else {
         let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-        let suffix = a[prefix..].iter().rev().zip(b[prefix..].iter().rev()).take_while(|(x,y)| x == y).count();
+        let suffix = a[prefix..]
+            .iter()
+            .rev()
+            .zip(b[prefix..].iter().rev())
+            .take_while(|(x, y)| x == y)
+            .count();
         emit(' ', "[large diff: changed block / большой блок изменений]");
         for line in &a[prefix..a.len() - suffix] {
             emit('-', line);
@@ -334,10 +400,21 @@ impl Tools {
         }
         let p = self.library.profiles.get(self.profile)?;
         let i = self.library.instructions.get(self.instruction)?;
-        Some(format!("User-selected development profile: {} {} ({} binding).\nUser-selected coding instructions:\n{}", p.host, p.year, p.binding, i.text))
+        Some(format!(
+            "User-selected development profile: {} {} ({} binding).\nUser-selected coding instructions:\n{}",
+            p.host, p.year, p.binding, i.text
+        ))
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, lang: Language, work: &Workspace, drafts: &BTreeMap<usize, String>, selected: Option<usize>, baseline: Option<&Workspace>) {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        lang: Language,
+        work: &Workspace,
+        drafts: &BTreeMap<usize, String>,
+        selected: Option<usize>,
+        baseline: Option<&Workspace>,
+    ) {
         let t = |en, ru| lang.text(en, ru);
         egui::CollapsingHeader::new(t("Development tools", "Инструменты разработки")).show(ui, |ui| {
             ui.label(t("Local heuristic analysis; no VBA execution or network. Review findings in the real host.", "Локальный эвристический анализ, без запуска VBA и сети. Проверяйте замечания в реальном хосте."));
@@ -436,7 +513,12 @@ mod tests {
         let source = "Option Explicit\nDim model As Object\nmodel.Save2 0\n' model.GetCustomInfoValue\nMsgBox \"model.Save2\"\nSet missing = model\nCall missingProc\nx = swExample_e";
         let result = analyze(&[("Demo", source)], true);
         assert!(result.findings.iter().any(|f| f.contains("Save3")));
-        assert!(!result.findings.iter().any(|f| f.contains("GetCustomInfoValue")));
+        assert!(
+            !result
+                .findings
+                .iter()
+                .any(|f| f.contains("GetCustomInfoValue"))
+        );
         assert!(result.findings.iter().any(|f| f.contains("missing")));
         assert!(result.findings.iter().any(|f| f.contains("missingproc")));
         assert!(result.findings.iter().any(|f| f.contains("swexample_e")));
@@ -447,20 +529,20 @@ mod tests {
     fn diff_insert_remove_and_unchanged() {
         let text = line_diff("one\ntwo\nthree", "one\nnew\nthree");
         assert_eq!(text, "  one\n- two\n+ new\n  three\n");
-        assert_eq!(line_diff("same","same"), "  same\n");
+        assert_eq!(line_diff("same", "same"), "  same\n");
     }
 
     #[test]
     fn library_roundtrip_and_limits() {
         let library = Library::default();
         let restored = Library::decode(&library.encode().unwrap()).unwrap();
-        assert_eq!(restored.profiles.len(),2);
+        assert_eq!(restored.profiles.len(), 2);
         let mut tools = Tools::default();
         assert!(tools.request_instructions().is_none());
         tools.include = true;
         assert!(tools.request_instructions().unwrap().contains("SOLIDWORKS"));
         tools.clear_results();
         assert!(tools.request_instructions().is_none());
-        assert!(Library::decode(&"x".repeat(MAX_LIBRARY+1)).is_err());
+        assert!(Library::decode(&"x".repeat(MAX_LIBRARY + 1)).is_err());
     }
 }
