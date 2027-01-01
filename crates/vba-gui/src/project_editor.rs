@@ -84,6 +84,7 @@ pub struct ProjectEditor {
     session_path: String,
     reference_remove: String,
     confirm_reference_remove: bool,
+    ai: crate::ai_panel::AiPanel,
 }
 
 impl ProjectEditor {
@@ -490,6 +491,12 @@ impl ProjectEditor {
             t("changed", "изменено")
         ));
         ui.add_enabled_ui(!busy, |ui| {
+            if let Some(next) = self.ai.ui(ui, lang, &work, &self.drafts, self.selected) {
+                self.record_revision();
+                self.drafts = next;
+                self.message = t("Reviewed AI drafts applied; rebuild and host testing required.", "Проверенные черновики ИИ применены; требуется пересборка и проверка в хосте.").into();
+                return;
+            }
             let mut history_action = None;
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(!self.undo.is_empty(), egui::Button::new(format!("{} ({})", t("Undo", "Отменить"), self.undo.len()))).clicked() { history_action = Some(false); }

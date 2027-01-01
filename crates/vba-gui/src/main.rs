@@ -1,5 +1,7 @@
 //! Cross-platform Focus frontend and optional original Win32 launcher.
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod ai;
+mod ai_panel;
 mod code_editor;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod dialogs;

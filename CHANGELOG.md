@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.21-alpha.1
+
+- Experimental Focus workspace AI assistant: 13 provider presets (OpenAI GPT/ChatGPT, Gemini, Claude, DeepSeek, Grok, Mistral, Qwen, Groq, OpenRouter, Perplexity, Ollama, LM Studio, generic OpenAI-compatible), editable model IDs and session-only credentials. Explicit request preview, per-request consent, code scope, optional bounded chat history, asynchronous text-only transport and reviewed JSON code drafts with existing validation and Undo. Mock HTTP tests; live provider and host acceptance pending. See [AI integration](docs/AI.md).
+
 ## 0.9.20-alpha.1
 
 - Explicit local workspace checkpoints (.vbasession): checksummed versioned single-file storage of current and initial standalone CFB snapshots, code drafts, tabs, selection and export preferences. Restore without external template files; preserve unfinished drafts without building them. No automatic writing, overwrites, encryption or persistent undo history. Applied designer changes are retained; uncommitted designer sessions are not.

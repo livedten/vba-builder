@@ -4,9 +4,11 @@
 
 An open-source Rust toolkit for inspecting, extracting and eventually rebuilding VBA projects independently of their host application.
 
-**Status: 0.9.20-alpha.1 — experimental SWP creation, Office package adapter, references, local diagnostics, repeatability checks and cross-platform Focus GUI with experimental form geometry editing flat-form Toolbox and bounded text and appearance properties, staged multi-edit sessions and experimental blank UserForm creation; workspace procedure navigation, search results and lexical completion; integrated workspace UserForm designer, source-tree reopening, bounded project history, local comparison and explicit checksummed session checkpoints, staged reference edits and named structural comparison; not a VBA compiler.**
+**Status: 0.9.21-alpha.1 — experimental SWP creation, Office package adapter, references, local diagnostics, repeatability checks and cross-platform Focus GUI with experimental form geometry editing flat-form Toolbox and bounded text and appearance properties, staged multi-edit sessions and experimental blank UserForm creation; workspace procedure navigation, search results and lexical completion; integrated workspace UserForm designer, source-tree reopening, bounded project history, local comparison and explicit checksummed session checkpoints, staged reference edits and named structural comparison; not a VBA compiler.**
 
 ## Current scope
+
+- Optional experimental [AI assistant](docs/AI.md) in the Focus workspace: GPT/ChatGPT via OpenAI API, Gemini, Claude, DeepSeek and other cloud/local providers, explicit context preview and reviewed code drafts. No automatic network requests or macro execution.
 
 - Read-only Win64 type-library registry audit, local native-host fixture generator and fingerprint-checked acceptance report templates. See [native test guide](docs/HOST_TEST.md).
 
