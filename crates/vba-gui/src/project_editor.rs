@@ -54,6 +54,7 @@ enum JobResult {
 
 #[derive(Default)]
 pub struct ProjectEditor {
+    new_project_requested: bool,
     input: String,
     output: String,
     work: Option<Arc<Workspace>>,
@@ -88,6 +89,10 @@ pub struct ProjectEditor {
 }
 
 impl ProjectEditor {
+    pub fn request_new_project(&mut self) {
+        self.new_project_requested = true;
+    }
+
     fn revision(&self) -> Option<Revision> {
         let work = self.work.clone()?;
         let bytes = work
@@ -436,7 +441,9 @@ impl ProjectEditor {
                     }
                 });
             });
+            let requested = std::mem::take(&mut self.new_project_requested);
             egui::CollapsingHeader::new(t("New project", "Новый проект"))
+                .open(requested.then_some(true))
                 .default_open(self.work.is_none()).show(ui, |ui| {
                 if self.new_name.is_empty() {
                     self.new_name = "NewProject".into();
