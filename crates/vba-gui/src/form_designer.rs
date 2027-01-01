@@ -2598,6 +2598,14 @@ mod tests {
     }
 
     #[test]
+    fn drag_preserves_nonzero_origin_and_reverses_without_drift() {
+        let mut gesture = DragGesture::new(3, [120, -80]);
+        assert_eq!(gesture.advance([35., -20.], None), [155, -100]);
+        assert_eq!(gesture.advance([-35., 20.], None), [120, -80]);
+        assert_eq!(gesture.index, 3);
+    }
+
+    #[test]
     fn fit_zoom_respects_canvas_and_zoom_limits() {
         let screen = egui::vec2(1024., 720.);
         assert_eq!(fit_zoom([150, 150], screen, 600.), 2.);
