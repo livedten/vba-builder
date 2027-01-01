@@ -1,4 +1,4 @@
-name: Publish verified 0.9.23 alpha
+name: Publish verified 0.9.25 alpha
 on:
   push:
     branches: [main]
@@ -9,7 +9,7 @@ permissions:
   contents: write
   actions: read
 concurrency:
-  group: publish-0.9.23-alpha.1
+  group: publish-0.9.25-alpha.1
   cancel-in-progress: false
 
 jobs:
@@ -19,15 +19,15 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: livedten/vba-builder
-      TARGET: 7061d2bc3e268073a8a6abab9110cb37d503e267
-      RUN_ID: '53111970823'
-      VERSION: '0.9.23-alpha.1'
-      TAG: v0.9.23-alpha.1
+      TARGET: 658f7604930e3e0ec48182c2fb528629914849c6
+      RUN_ID: '53119872019'
+      VERSION: '0.9.25-alpha.1'
+      TAG: v0.9.25-alpha.1
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Confirm exact tested main commit and unused tag
+      - name: Confirm tested develop commit is in main and tag is unused
         shell: bash
         run: |
           set -euo pipefail
@@ -38,7 +38,7 @@ jobs:
           with open("run.json", encoding="utf-8") as f:
               r = json.load(f)
           assert r["headSha"] == os.environ["TARGET"]
-          assert r["headBranch"] == "main"
+          assert r["headBranch"] == "develop"
           assert r["status"] == "completed" and r["conclusion"] == "success"
           PY
           if test -n "$(git ls-remote --tags origin "refs/tags/$TAG")"; then
@@ -94,16 +94,17 @@ jobs:
         run: |
           set -euo pipefail
           cat > release-notes.md <<'NOTES'
-          ## VBA Builder 0.9.23-alpha.1
+          ## VBA Builder 0.9.25-alpha.1
 
           Experimental alpha for testing; not a stable v1.0 release.
 
-          - SOLIDWORKS API help context with selected host year and binding preference.
-          - Opt-in AI assistant with provider/model selection, request preview and reviewable source edits.
-          - Local project sessions, staged references and structural comparison.
-          - Fixed Windows UTF-8 packaging and included the AI guide.
+          - Local VBA developer analysis: potential unresolved symbols, Option Explicit, dotted API member candidates and documented obsolete SOLIDWORKS members.
+          - Named host/year/binding profiles and reusable AI instructions, stored explicitly in local TOML; consent-gated AI request preview.
+          - Bounded line-by-line comparison against the original and AI proposals.
+          - Includes 0.9.24 interface fixes: taller operation menu, operation-attributed journal, improved contrast and form preview fit/100% controls.
+          - Static findings are advisory, not a VBA compiler or host validation. No private macro files are bundled.
 
-          Windows x64, Linux and macOS packages were built and tested in [CI run 53111970823](https://github.com/livedten/vba-builder/actions/runs/53111970823). SHA-256 checksums are attached. No real VBA-host compatibility or live AI-provider acceptance is claimed. Test on copies of macros and retain originals.
+          Windows x64, Linux and macOS packages were built and tested in [CI run 53119872019](https://github.com/livedten/vba-builder/actions/runs/53119872019). SHA-256 checksums are attached. No real VBA-host compatibility or live AI-provider acceptance is claimed. Test on copies of macros and retain originals.
 
           Русский: предварительная версия для тестирования. Проверка реальных VBA-хостов ещё не завершена.
           NOTES
