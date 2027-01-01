@@ -351,6 +351,15 @@ fn object_layout(class: u16) -> &'static [(usize, usize)] {
     }
 }
 
+// MS-OFORMS 2.2.3.2, 2.2.7.2, 2.2.8.2: fSize is mandatory.
+fn size_only_mask(class: u16) -> Option<u32> {
+    match class {
+        12 => Some(1 << 9),      // Image
+        16 | 47 => Some(1 << 3), // SpinButton / ScrollBar
+        _ => None,
+    }
+}
+
 fn details(c: &mut Control, bytes: &[u8]) -> Result<usize> {
     let mut offset = None;
     let mut source = Read::new(bytes);
@@ -392,6 +401,13 @@ fn details(c: &mut Control, bytes: &[u8]) -> Result<usize> {
         if has(mask, 32) {
             r.string(v[32])?;
         }
+    } else if let Some(size_mask) = size_only_mask(c.class_index) {
+        if r.u32()? != size_mask {
+            return Err(Error::format("non-default non-text control is read-only"));
+        }
+        offset = Some(4 + r.pos);
+        c.size = Some(r.point()?);
+        source.done()?;
     } else {
         return Err(Error::format("control renderer not supported"));
     }
@@ -622,9 +638,12 @@ pub enum ToolboxControl {
     ListBox,
     OptionButton,
     ToggleButton,
+    Image,
+    ScrollBar,
+    SpinButton,
 }
 impl ToolboxControl {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::Label,
         Self::CommandButton,
         Self::TextBox,
@@ -633,6 +652,9 @@ impl ToolboxControl {
         Self::ListBox,
         Self::OptionButton,
         Self::ToggleButton,
+        Self::Image,
+        Self::ScrollBar,
+        Self::SpinButton,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -644,6 +666,9 @@ impl ToolboxControl {
             Self::ListBox => "ListBox",
             Self::OptionButton => "OptionButton",
             Self::ToggleButton => "ToggleButton",
+            Self::Image => "Image",
+            Self::ScrollBar => "ScrollBar",
+            Self::SpinButton => "SpinButton",
         }
     }
     fn has_caption(self) -> bool {
@@ -667,6 +692,9 @@ impl ToolboxControl {
             Self::ListBox => 24,
             Self::OptionButton => 27,
             Self::ToggleButton => 28,
+            Self::Image => 12,
+            Self::ScrollBar => 47,
+            Self::SpinButton => 16,
         }
     }
 }
@@ -701,6 +729,12 @@ fn add_point(out: &mut Vec<u8>, p: [i32; 2]) {
 fn object_record(kind: ToolboxControl, name: &str, size: [i32; 2]) -> Result<Vec<u8>> {
     // MS-OFORMS 2.2.1/2.2.4/2.2.5/2.3.1: explicit Size, default TextProps.
     let mut b = Vec::new();
+    if let Some(size_mask) = size_only_mask(kind.class()) {
+        // Image, ScrollBar and SpinButton have no TextProps.
+        b.extend(size_mask.to_le_bytes());
+        add_point(&mut b, size);
+        return record_bytes(0x0200, &b);
+    }
     if matches!(kind, ToolboxControl::Label | ToolboxControl::CommandButton) {
         b.extend(((1u32 << 3) | (1 << 5)).to_le_bytes());
         b.extend((0x80000000u32 | name.len() as u32).to_le_bytes());
@@ -760,7 +794,7 @@ fn site_bytes(
     b.extend((0x80000000u32 | name.len() as u32).to_le_bytes());
     b.extend(id.to_le_bytes());
     b.extend(
-        (if kind == ToolboxControl::Label {
+        (if matches!(kind, ToolboxControl::Label | ToolboxControl::Image) {
             0x12u32
         } else {
             0x13
@@ -831,7 +865,7 @@ fn validated_structure(f: &[u8], o: &[u8]) -> Result<ParsedLayout> {
     let mut tabs = std::collections::BTreeSet::new();
     for ((c, _), r) in parsed.controls.iter().zip(&parsed.records) {
         if !editable(c)
-            || !matches!(c.class_index, 17 | 21 | 23..=28)
+            || !matches!(c.class_index, 12 | 16 | 17 | 21 | 23..=28 | 47)
             || r.meta.flags & 0x10 == 0
             || r.meta.group != 0
             || !c.name.is_ascii()
@@ -1188,6 +1222,11 @@ fn object_fields<'a>(
     c: &Control,
     object: &'a [u8],
 ) -> Result<(Read<'a>, Read<'a>, u64, [u32; 64])> {
+    if size_only_mask(c.class_index).is_some() {
+        return Err(Error::format(
+            "non-text control appearance editing is unavailable",
+        ));
+    }
     let mut checked = c.clone();
     details(&mut checked, object)?;
     let mut source = Read::new(object);
@@ -1816,6 +1855,42 @@ mod tests {
     }
 
     #[test]
+    fn size_only_controls_are_exact_and_reject_other_payloads() {
+        for (kind, class, mask) in [
+            (ToolboxControl::Image, 12, 0x200u32),
+            (ToolboxControl::SpinButton, 16, 8),
+            (ToolboxControl::ScrollBar, 47, 8),
+        ] {
+            let name = format!("{}1", kind.name());
+            let mut c = Control {
+                name: name.clone(),
+                class_index: class,
+                depth: 0,
+                position: Some([10, 20]),
+                size: None,
+                caption: None,
+                value: None,
+                detail_warning: None,
+            };
+            let mut o = object_record(kind, &name, [600, 1500]).unwrap();
+            let mut expected = vec![0, 2, 12, 0];
+            expected.extend(mask.to_le_bytes());
+            expected.extend(600i32.to_le_bytes());
+            expected.extend(1500i32.to_le_bytes());
+            assert_eq!(o, expected);
+            assert_eq!(details(&mut c, &o).unwrap(), 8);
+            assert_eq!(c.size, Some([600, 1500]));
+            assert!(text_property(&c, &o).is_err());
+            assert!(object_fields(&c, &o).is_err());
+            o.push(0);
+            assert!(details(&mut c, &o).is_err());
+            o.pop();
+            o[4] ^= 1;
+            assert!(details(&mut c, &o).is_err());
+        }
+    }
+
+    #[test]
     fn toolbox_roundtrip_all_types_and_keep_records() {
         let (mut f, mut o) = structural_fixture();
         let initial = controls(&f, &o).unwrap();
@@ -1841,10 +1916,14 @@ mod tests {
             assert_eq!(&nf[p.records[0].site.clone()], &original_site);
             assert_eq!(&no[p.records[0].object.clone()], &original_object);
             let last = p.records.last().unwrap();
-            assert_eq!(
-                &no[last.object.end - 8..last.object.end],
-                &[0, 2, 4, 0, 0, 0, 0, 0]
-            ); // mandatory default TextProps
+            if size_only_mask(kind.class()).is_some() {
+                assert_eq!(last.object.len(), 16);
+            } else {
+                assert_eq!(
+                    &no[last.object.end - 8..last.object.end],
+                    &[0, 2, 4, 0, 0, 0, 0, 0]
+                ); // mandatory default TextProps
+            }
             f = nf;
             o = no;
         }

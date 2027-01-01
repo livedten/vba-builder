@@ -180,12 +180,13 @@ inside the native host before production use.
 
 ## Expanded flat-form Toolbox
 
-Eight built-in types can be inserted into a structurally verified flat UserForm:
+Eleven built-in types can be inserted into a structurally verified flat UserForm:
 Label, CommandButton, TextBox, ComboBox, CheckBox, ListBox, OptionButton and
-ToggleButton. The last three use the documented MorphData display styles (2, 5,
+ToggleButton, Image, ScrollBar and SpinButton. ListBox, OptionButton and ToggleButton use the documented MorphData display styles (2, 5,
 6) and explicit dimensions. OptionButton and ToggleButton support caption
 editing; ListBox items and selected values are not currently edited by the
 designer. This does not add native event execution or guarantee host acceptance.
-Image, ScrollBar, SpinButton, TabStrip, Frame and MultiPage remain unsupported
-for insertion. See [MS-OFORMS MorphData](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-oforms/9fec5ae1-a087-4dc0-b755-f56e0fc5ccbf)
+Image, ScrollBar and SpinButton insertion is limited to default records with explicit size;
+non-default records are read-only and picture/range/appearance editing is unavailable.
+TabStrip, Frame and MultiPage remain unsupported for insertion. See [MS-OFORMS MorphData](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-oforms/9fec5ae1-a087-4dc0-b755-f56e0fc5ccbf)
 and [fmDisplayStyle](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-oforms/ab2e4c6e-32b7-4c6a-bc5c-bd5be9d92e81).

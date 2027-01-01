@@ -2513,6 +2513,60 @@ fn toolbox_new_morph_controls_survive_frm_frx_reopen() {
 }
 
 #[test]
+fn toolbox_size_only_controls_survive_frm_frx_reopen_and_geometry() {
+    use vba_core::{
+        form_preview::{GeometryEdit, StructureEdit, ToolboxControl},
+        vbeform::LayoutSession,
+    };
+    let temp = Temp::new();
+    let mut form = LayoutSession::blank("UserForm1", "Toolbox", [6000, 4000], false, 1251).unwrap();
+    for (index, kind) in [
+        ToolboxControl::Image,
+        ToolboxControl::SpinButton,
+        ToolboxControl::ScrollBar,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        form = form
+            .stage_structure(&StructureEdit::Add {
+                kind,
+                name: format!("{}1", kind.name()),
+                position: [200 + index as i32 * 900, 200],
+                size: [600, 1500],
+            })
+            .unwrap();
+        assert_eq!(form.preview().controls[index].kind(), kind.name());
+        assert!(form.style(index).is_none());
+        assert!(form.text_property(index).is_none());
+    }
+    let changed = form
+        .stage_geometry(&[GeometryEdit {
+            index: 0,
+            position: [300, 400],
+            size: [1800, 1200],
+        }])
+        .unwrap();
+    assert_eq!(changed.preview().controls[0].size, Some([1800, 1200]));
+    assert_eq!(form.preview().controls[0].size, Some([600, 1500]));
+    let out = temp.0.join("toolbox");
+    changed.write_new(&out).unwrap();
+    let reopened = LayoutSession::from_pair(
+        &out.join("UserForm1.frm"),
+        &out.join("UserForm1.frx"),
+        1251,
+    )
+    .unwrap();
+    assert_eq!(reopened.preview(), changed.preview());
+    assert_eq!(reopened.code_body().unwrap(), form.code_body().unwrap());
+    assert_eq!(reopened.preview().controls.len(), 3);
+    let removed = reopened
+        .stage_structure(&StructureEdit::Remove { index: 1 })
+        .unwrap();
+    assert_eq!(removed.preview().controls[1].kind(), "ScrollBar");
+}
+
+#[test]
 fn staged_form_code_preserves_attributes_resources_and_original() {
     use vba_core::vbeform::LayoutSession;
     let temp = Temp::new();

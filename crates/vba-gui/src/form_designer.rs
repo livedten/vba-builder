@@ -300,6 +300,9 @@ fn next_control(
             ToolboxControl::ListBox => [2600, 1800],
             ToolboxControl::ComboBox => [2400, 500],
             ToolboxControl::CheckBox | ToolboxControl::OptionButton => [2200, 500],
+            ToolboxControl::Image => [2400, 1800],
+            ToolboxControl::ScrollBar => [500, 2200],
+            ToolboxControl::SpinButton => [500, 1000],
             _ => [1600, 500],
         },
     })
@@ -1007,6 +1010,22 @@ impl Designer {
                                 ),
                                 egui::StrokeKind::Inside,
                             );
+                        }
+                        if matches!(c.kind(), "Image" | "ScrollBar" | "SpinButton") {
+                            let icon = match c.kind() {
+                                "Image" => Icon::Image,
+                                "ScrollBar" => Icon::ScrollBar,
+                                _ => Icon::SpinButton,
+                            };
+                            // Placeholder only: no image decoding or native control execution.
+                            let side = cr.width().min(cr.height()).clamp(4., 24.);
+                            ide_icons::paint(
+                                &p,
+                                egui::Rect::from_center_size(cr.center(), egui::Vec2::splat(side)),
+                                icon,
+                                Color32::DARK_GRAY,
+                            );
+                            continue;
                         }
                         let fallback = if matches!(
                             c.kind(),
