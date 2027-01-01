@@ -530,38 +530,41 @@ impl ProjectEditor {
                 });
             });
         } else {
-            ui.add_enabled_ui(self.designer.is_none() && !busy, |ui| ui.horizontal_wrapped(|ui| {
-                ui.menu_button(t("File", "Файл"), |ui| {
-                    if ui.button(t("Open project…", "Открыть проект…")).clicked() {
-                        self.file_panel = true;
-                        ui.close_menu();
+            ui.add_enabled_ui(self.designer.is_none() && !busy, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.menu_button(t("File", "Файл"), |ui| {
+                        if ui.button(t("Open project…", "Открыть проект…")).clicked()
+                        {
+                            self.file_panel = true;
+                            ui.close_menu();
+                        }
+                        if ui.button(t("New project…", "Новый проект…")).clicked() {
+                            self.new_project_requested = true;
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button(t("View", "Вид"), |ui| {
+                        ui.checkbox(&mut self.output_panel, t("Output", "Вывод"));
+                        ui.checkbox(&mut self.ai_sidebar, t("AI assistant", "ИИ-ассистент"));
+                        ui.checkbox(&mut self.properties_open, t("Properties", "Свойства"));
+                    });
+                    ui.menu_button(t("Project", "Проект"), |ui| {
+                        if ui
+                            .button(t("Components and references", "Компоненты и ссылки"))
+                            .clicked()
+                        {
+                            self.management_panel = true;
+                            ui.close_menu();
+                        }
+                    });
+                    if ui.button(t("Build", "Сборка")).clicked() {
+                        self.build_panel = !self.build_panel;
                     }
-                    if ui.button(t("New project…", "Новый проект…")).clicked() {
-                        self.new_project_requested = true;
-                        ui.close_menu();
+                    if ui.button(t("Search", "Поиск")).clicked() {
+                        self.search_panel = !self.search_panel;
                     }
-                });
-                ui.menu_button(t("View", "Вид"), |ui| {
-                    ui.checkbox(&mut self.output_panel, t("Output", "Вывод"));
-                    ui.checkbox(&mut self.ai_sidebar, t("AI assistant", "ИИ-ассистент"));
-                    ui.checkbox(&mut self.properties_open, t("Properties", "Свойства"));
-                });
-                ui.menu_button(t("Project", "Проект"), |ui| {
-                    if ui
-                        .button(t("Components and references", "Компоненты и ссылки"))
-                        .clicked()
-                    {
-                        self.management_panel = true;
-                        ui.close_menu();
-                    }
-                });
-                if ui.button(t("Build", "Сборка")).clicked() {
-                    self.build_panel = !self.build_panel;
-                }
-                if ui.button(t("Search", "Поиск")).clicked() {
-                    self.search_panel = !self.search_panel;
-                }
-            }));
+                })
+            });
             if self.file_panel && self.designer.is_none() {
                 egui::Window::new(t("Project files", "Файлы проекта"))
                     .collapsible(false)
