@@ -17,3 +17,17 @@ User-approved reference: screenshot IMG_5539.webp, plus earlier UserForm designe
 ## Release gates
 
 Pass formatting, tests, Clippy, release build and applicable GUI smoke checks. Obtain actual desktop screenshots of editor and designer and compare layout against reference before claiming visual acceptance. Native SOLIDWORKS testing remains separate. Do not publish a visually accepted release based on compilation alone.
+
+## 0.9.28 implementation audit
+
+The current editor has a project tree, tabs, syntax highlighting, procedure navigation, draft history, search, an integrated form designer, vertical toolbox, component inspector, and basic output/validation tabs. These are implementation observations, not visual acceptance.
+
+Remaining acceptance work, in priority order:
+
+1. Replace the outer workspace scroll layout with bounded, independently scrollable editor, explorer, inspector and bottom panels. Keep toolbar and status visible.
+2. Consolidate real commands into one compact toolbar; remove duplicate permanent controls. Preserve safe Save As and explicit discard behavior.
+3. Dock UserForm properties beside the canvas; retain control selection, geometry, text/style editing and supported structure edits. Do not claim exact MSForms fidelity.
+4. Provide persistent validation results and distinguish errors, warnings and informational messages; do not simulate native VBA compilation.
+5. Persist panel sizes, visibility and editor preferences; verify narrow windows, DPI scaling, light/dark themes and keyboard focus.
+6. Add symbol navigation and completion improvements, then consider Git integration and host-dependent debugging separately.
+7. Capture actual desktop screenshots and compare against the approved baseline; pass all CI gates before release.
