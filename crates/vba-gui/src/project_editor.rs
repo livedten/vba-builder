@@ -1005,6 +1005,22 @@ impl ProjectEditor {
             });
             let mut action = None;
             ui.horizontal_wrapped(|ui| {
+                ui.strong(t("Build and export", "Сборка и экспорт"));
+                if ui.button(t("Save SWP as…", "Сохранить SWP как…")).clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("VBA project", &["swp"])
+                        .set_file_name("project-edited.swp")
+                        .save_file()
+                {
+                    if path.exists() {
+                        self.message = t("Choose a new file; overwriting is disabled.", "Выберите новый файл: перезапись запрещена.").into();
+                    } else {
+                        self.output = path.to_string_lossy().into_owned();
+                        action = Some(2);
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(self.baseline.is_some(), egui::Button::new(t("Compare with opened project", "Сравнить с открытым проектом"))).clicked() {
                     action = Some(3);
                 }
