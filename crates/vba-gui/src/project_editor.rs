@@ -954,6 +954,15 @@ impl ProjectEditor {
                         };
                         let procs = navigation::procedures(&body);
                         ui.horizontal_wrapped(|ui| {
+                            ui.label(format!("{}: {}", t("Lines", "Строки"), body.lines().count()));
+                            ui.label(format!("{}: {}", t("Characters", "Символы"), body.chars().count()));
+                            ui.label(format!("{}: {}", t("Procedures found", "Найдено процедур"), procs.len()));
+                            if ui.small_button(t("Copy code", "Копировать код")).clicked() {
+                                ui.ctx().copy_text(body.clone());
+                            }
+                        });
+
+                        ui.horizontal_wrapped(|ui| {
                             egui::ComboBox::from_id_salt(("procedure", self.generation, i))
                                 .selected_text(t("Go to procedure…", "Перейти к процедуре…"))
                                 .show_ui(ui, |ui| {
