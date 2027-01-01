@@ -1,13 +1,13 @@
 # Changelog
 
-## Unreleased — target 0.9.26-alpha.1
+## 0.9.26-alpha.1 (release candidate, publication pending)
 
 - Project-first workspace with automatic opening from the file picker, project creation entry point, component tree, references, context actions and double-click form designer access.
 - Side-by-side source editor, optional AI sidebar, component properties, independent component-name filter, tab navigation and bulk tab closing while retaining drafts in memory.
 - Project-wide draft and staged-change indicators, source metrics, copy code action and save-as SWP workflow with existing-file protection.
 - Single active background workspace worker; preserve existing CLI and Rust/egui architecture.
 - IDE modernization roadmap and Windows validation workflow. PowerPoint and Access are deferred roadmap targets, not removed compatibility.
-- Windows and Linux test and Clippy stages passed for source revision 5901dc36; release builds, GUI smoke tests and native host acceptance remain pending at the time of this entry. No new release published.
+- Source revision 5901dc36 passed CI on Windows, Linux and macOS, including release builds and applicable GUI smoke tests (run 53126834484). Version-bumped build and native host acceptance remain pending. No new release published.
 
 ## 0.9.25-alpha.1
 
