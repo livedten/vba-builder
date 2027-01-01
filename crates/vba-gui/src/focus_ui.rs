@@ -307,10 +307,8 @@ impl Focus {
                         lang.text("Project editor", "Редактор проекта"),
                     );
                     if ui.button(lang.text("Create SWP", "Создать SWP")).clicked() {
-                        self.project_first = false;
-                        self.cat = Category::Build;
-                        self.query.clear();
-                        self.select(OPERATIONS.iter().position(|op| op.verb == "create-swp"));
+                        self.project_first = true;
+                        self.project_editor.request_new_project();
                     }
                     ui.selectable_value(
                         &mut self.project_first,
