@@ -56,6 +56,8 @@ enum JobResult {
 pub struct ProjectEditor {
     new_project_requested: bool,
     file_panel: bool,
+    management_panel: bool,
+    search_panel: bool,
     structure_requested: bool,
     properties_open: bool,
     ai_sidebar: bool,
@@ -511,7 +513,10 @@ impl ProjectEditor {
                     ui.checkbox(&mut self.ai_sidebar, t("AI assistant", "ИИ-ассистент"));
                     ui.checkbox(&mut self.properties_open, t("Properties", "Свойства"));
                 });
-                ui.label(t("Project workspace", "Рабочая область проекта"));
+                ui.menu_button(t("Project", "Проект"), |ui| {
+                    if ui.button(t("Components and references", "Компоненты и ссылки")).clicked() { self.management_panel = true; ui.close_menu(); }
+                });
+                if ui.button(t("Search", "Поиск")).clicked() { self.search_panel = !self.search_panel; }
             });
             if self.file_panel {
                 egui::Window::new(t("Project files", "Файлы проекта"))
@@ -735,7 +740,7 @@ impl ProjectEditor {
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(!self.undo.is_empty(), egui::Button::new(format!("{} ({})", t("Undo", "Отменить"), self.undo.len()))).clicked() { history_action = Some(false); }
                 if ui.add_enabled(!self.redo.is_empty(), egui::Button::new(format!("{} ({})", t("Redo", "Повторить"), self.redo.len()))).clicked() { history_action = Some(true); }
-                ui.label(t("History: up to 32 checkpoints per direction (128 MiB estimated per stack)", "История: до 32 точек в каждом направлении (оценочно 128 МиБ на стек)"));
+
             });
             if let Some(redo) = history_action {
                 self.restore_revision(redo);
@@ -743,6 +748,12 @@ impl ProjectEditor {
                 return;
             }
             if work.staged() { ui.label(t("Staged snapshot; source export includes its matching template.", "Изменённый снимок; экспорт исходников включает соответствующий шаблон.")); }
+            if self.structure_requested { self.management_panel = true; }
+            if self.management_panel {
+                egui::Window::new(t("Project management", "Управление проектом"))
+                    .default_width(560.)
+                    .show(ui.ctx(), |ui| {
+                        if ui.button(t("Close", "Закрыть")).clicked() { self.management_panel = false; }
             let structure_requested = std::mem::take(&mut self.structure_requested);
             egui::CollapsingHeader::new(t("Project structure", "Структура проекта"))
                 .open(structure_requested.then_some(true)).show(ui, |ui| {
@@ -836,6 +847,14 @@ impl ProjectEditor {
                 }
             });
             if self.worker.is_some() { return; }
+
+                    });
+            }
+            if self.search_panel {
+                egui::Window::new(t("Search and replace", "Поиск и замена"))
+                    .default_width(520.)
+                    .show(ui.ctx(), |ui| {
+                        if ui.button(t("Close", "Закрыть")).clicked() { self.search_panel = false; }
             ui.horizontal_wrapped(|ui| {
                 ui.label(t("Search project", "Поиск по проекту"));
                 ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(140.));
@@ -889,6 +908,10 @@ impl ProjectEditor {
                         });
                     });
             }
+
+                    });
+            }
+            if self.worker.is_some() { return; }
             ui.horizontal_top(|ui| {
                 let wide_ai = self.ai_sidebar && ui.available_width() >= 1000.;
                 let ai_width = if wide_ai { 300. } else { 0. };
@@ -933,7 +956,7 @@ impl ProjectEditor {
                     let mut design = None;
                     egui::ScrollArea::vertical()
                         .id_salt("workspace_tree")
-                        .max_height((ui.ctx().screen_rect().height() * 0.55).max(240.))
+                        .max_height((ui.ctx().screen_rect().height() - 230.).max(240.))
                         .show(ui, |ui| {
                             for (kind, label) in [
                                 (Kind::Standard, t("Modules", "Модули")),
@@ -1192,7 +1215,7 @@ impl ProjectEditor {
                         let mut cursor = None;
                         egui::ScrollArea::both()
                             .id_salt(("workspace_code", self.generation, i))
-                            .max_height((ui.ctx().screen_rect().height() * 0.55).max(240.))
+                            .max_height((ui.ctx().screen_rect().height() - 230.).max(240.))
                             .show(ui, |ui| {
                                 ui.horizontal_top(|ui| {
                                     let lines = body.bytes().filter(|b| *b == b'\n').count() + 1;
