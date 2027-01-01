@@ -94,6 +94,7 @@ pub struct ProjectEditor {
     jump: Option<std::ops::Range<usize>>,
     completion: bool,
     designer: Option<(usize, Designer)>,
+    designer_layout: crate::focus_model::DesignerLayout,
     baseline: Option<Arc<Workspace>>,
     undo: VecDeque<Revision>,
     redo: VecDeque<Revision>,
@@ -107,6 +108,40 @@ pub struct ProjectEditor {
 }
 
 impl ProjectEditor {
+    pub fn layout(&self) -> crate::focus_model::WorkspaceLayout {
+        crate::focus_model::WorkspaceLayout {
+            explorer_width: if self.explorer_width <= 0. {
+                240
+            } else {
+                self.explorer_width.round() as u16
+            },
+            explorer_hidden: self.explorer_hidden,
+            properties_open: self.properties_open,
+            ai_sidebar: self.ai_sidebar,
+            output_panel: self.output_panel,
+            problems_panel: self.problems_panel,
+            designer: self
+                .designer
+                .as_ref()
+                .map_or(self.designer_layout, |(_, d)| d.layout()),
+        }
+        .bounded()
+    }
+
+    pub fn apply_layout(&mut self, layout: crate::focus_model::WorkspaceLayout) {
+        let layout = layout.bounded();
+        self.explorer_width = f32::from(layout.explorer_width);
+        self.explorer_hidden = layout.explorer_hidden;
+        self.properties_open = layout.properties_open;
+        self.ai_sidebar = layout.ai_sidebar;
+        self.output_panel = layout.output_panel;
+        self.problems_panel = layout.problems_panel;
+        self.designer_layout = layout.designer;
+        if let Some((_, designer)) = &mut self.designer {
+            designer.apply_layout(layout.designer);
+        }
+    }
+
     pub fn request_new_project(&mut self) {
         self.new_project_requested = true;
     }
@@ -280,7 +315,9 @@ impl ProjectEditor {
                             self.message = t("Project changes and pending code staged in memory. Save a new file to keep them.", "Изменения проекта и черновики кода сохранены в памяти. Запишите новый файл.").into();
                         }
                         Ok(JobResult::Design(index, session)) => {
-                            self.designer = Some((index, Designer::for_workspace(session)));
+                            let mut designer = Designer::for_workspace(session);
+                            designer.apply_layout(self.designer_layout);
+                            self.designer = Some((index, designer));
                         }
                         Ok(JobResult::Saved(message)) => self.message = message,
                         Err(e) => self.message = e,
@@ -1132,6 +1169,7 @@ impl ProjectEditor {
                     designer.ui(ui, lang)
                 });
             });
+            self.designer_layout = designer.layout();
             if !busy
                 && let Some(session) = designer.take_ready()
                 && let Some(work) = self.work.clone()
@@ -1633,6 +1671,43 @@ fn replace_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn layout_applies_to_workspace_and_active_form_without_touching_code() {
+        let session = Arc::new(
+            vba_core::vbeform::LayoutSession::blank("Demo", "Demo", [6000, 4000], false, 1251)
+                .unwrap(),
+        );
+        let mut editor = ProjectEditor {
+            designer: Some((0, Designer::for_workspace(session))),
+            ..Default::default()
+        };
+        let layout = crate::focus_model::WorkspaceLayout {
+            explorer_width: 360,
+            explorer_hidden: true,
+            output_panel: true,
+            designer: crate::focus_model::DesignerLayout {
+                inspector_width: 310,
+                zoom_percent: 125,
+                snap: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        editor.apply_layout(layout);
+        assert_eq!(editor.layout(), layout);
+        assert!(editor.drafts.is_empty());
+        assert_eq!(
+            editor.designer.as_ref().unwrap().1.layout(),
+            layout.designer
+        );
+        editor.apply_layout(crate::focus_model::WorkspaceLayout::default());
+        assert_eq!(
+            editor.layout(),
+            crate::focus_model::WorkspaceLayout::default()
+        );
+        assert!(editor.designer.is_some());
+    }
+
     #[test]
     fn session_restore_replaces_workspace_only_on_success() {
         let blank = |name| {

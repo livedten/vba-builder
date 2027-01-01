@@ -84,6 +84,8 @@ impl Focus {
             designer: Default::default(),
             project_editor: Default::default(),
         };
+        app.project_editor.apply_layout(app.prefs.workspace_layout);
+        app.designer.apply_layout(app.prefs.standalone_designer);
         app.select(OPERATIONS.iter().position(|op| op.verb == "create-swp"));
         app
     }
@@ -97,6 +99,8 @@ impl Focus {
         }
     }
     fn save(&mut self) {
+        self.prefs.workspace_layout = self.project_editor.layout();
+        self.prefs.standalone_designer = self.designer.layout();
         if let Some(path) = &self.settings {
             self.settings_warning = self.prefs.write(path).is_err();
         }
@@ -589,6 +593,22 @@ impl Focus {
             {
                 self.prefs.forget();
                 self.prefs.remember = false;
+                self.save();
+            }
+            if ui
+                .button(self.t("Save IDE layout", "Сохранить компоновку IDE"))
+                .clicked()
+            {
+                self.save();
+            }
+            if ui
+                .button(self.t("Reset IDE layout", "Сбросить компоновку IDE"))
+                .clicked()
+            {
+                self.project_editor
+                    .apply_layout(model::WorkspaceLayout::default());
+                self.designer
+                    .apply_layout(model::DesignerLayout::default());
                 self.save();
             }
             ui.label(

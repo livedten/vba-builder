@@ -1097,6 +1097,26 @@ impl Default for Designer {
     }
 }
 impl Designer {
+    pub fn layout(&self) -> crate::focus_model::DesignerLayout {
+        crate::focus_model::DesignerLayout {
+            inspector_width: self.inspector_width.round() as u16,
+            zoom_percent: (self.zoom * 100.).round() as u16,
+            grid: self.grid,
+            snap: self.snap_grid,
+            grid_points: self.grid_pt,
+        }
+        .bounded()
+    }
+
+    pub fn apply_layout(&mut self, layout: crate::focus_model::DesignerLayout) {
+        let layout = layout.bounded();
+        self.inspector_width = f32::from(layout.inspector_width);
+        self.zoom = f32::from(layout.zoom_percent) / 100.;
+        self.grid = layout.grid;
+        self.snap_grid = layout.snap;
+        self.grid_pt = layout.grid_points;
+    }
+
     /// Isolated editor for a form already captured by the project workspace.
     pub fn for_workspace(session: Arc<LayoutSession>) -> Self {
         let mut editor = Self {

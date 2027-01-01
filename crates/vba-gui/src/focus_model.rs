@@ -124,12 +124,80 @@ pub enum Theme {
     Light,
     Dark,
 }
+/// Layout preferences contain no source, project path, selection or credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DesignerLayout {
+    pub inspector_width: u16,
+    pub zoom_percent: u16,
+    pub grid: bool,
+    pub snap: bool,
+    pub grid_points: u32,
+}
+impl Default for DesignerLayout {
+    fn default() -> Self {
+        Self {
+            inspector_width: 245,
+            zoom_percent: 100,
+            grid: true,
+            snap: false,
+            grid_points: 6,
+        }
+    }
+}
+impl DesignerLayout {
+    pub fn bounded(self) -> Self {
+        Self {
+            inspector_width: self.inspector_width.clamp(180, 480),
+            zoom_percent: self.zoom_percent.clamp(25, 200),
+            grid_points: self.grid_points.clamp(2, 24),
+            ..self
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkspaceLayout {
+    pub explorer_width: u16,
+    pub explorer_hidden: bool,
+    pub properties_open: bool,
+    pub ai_sidebar: bool,
+    pub output_panel: bool,
+    pub problems_panel: bool,
+    pub designer: DesignerLayout,
+}
+impl Default for WorkspaceLayout {
+    fn default() -> Self {
+        Self {
+            explorer_width: 240,
+            explorer_hidden: false,
+            properties_open: false,
+            ai_sidebar: false,
+            output_panel: false,
+            problems_panel: false,
+            designer: DesignerLayout::default(),
+        }
+    }
+}
+impl WorkspaceLayout {
+    pub fn bounded(self) -> Self {
+        Self {
+            explorer_width: self.explorer_width.clamp(150, 500),
+            designer: self.designer.bounded(),
+            ..self
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
     pub language: String,
     pub theme: Theme,
     pub remember: bool,
+    pub workspace_layout: WorkspaceLayout,
+    pub standalone_designer: DesignerLayout,
     inputs: BTreeMap<String, Vec<String>>,
 }
 impl Default for Preferences {
@@ -138,6 +206,8 @@ impl Default for Preferences {
             language: String::new(),
             theme: Theme::System,
             remember: true,
+            workspace_layout: WorkspaceLayout::default(),
+            standalone_designer: DesignerLayout::default(),
             inputs: BTreeMap::new(),
         }
     }
@@ -249,6 +319,38 @@ mod tests {
         assert_eq!(total, OPERATIONS.len());
         assert!(filtered(Category::All, "not-an-operation").is_empty());
     }
+    #[test]
+    fn layout_roundtrips_and_legacy_preferences_default() {
+        let old: Preferences = toml::from_str("language = 'ru'\nremember = false\n").unwrap();
+        assert_eq!(old.workspace_layout, WorkspaceLayout::default());
+        let mut prefs = old;
+        prefs.workspace_layout.explorer_width = 400;
+        prefs.workspace_layout.explorer_hidden = true;
+        prefs.workspace_layout.ai_sidebar = true;
+        prefs.workspace_layout.designer.zoom_percent = 125;
+        prefs.standalone_designer.inspector_width = 320;
+        let serialized = toml::to_string(&prefs).unwrap();
+        let restored: Preferences = toml::from_str(&serialized).unwrap();
+        assert_eq!(prefs.workspace_layout, restored.workspace_layout);
+        assert_eq!(prefs.standalone_designer, restored.standalone_designer);
+        assert!(!restored.remember);
+        let invalid = WorkspaceLayout {
+            explorer_width: u16::MAX,
+            designer: DesignerLayout {
+                inspector_width: 0,
+                zoom_percent: 0,
+                grid_points: u32::MAX,
+                ..DesignerLayout::default()
+            },
+            ..WorkspaceLayout::default()
+        }
+        .bounded();
+        assert_eq!(invalid.explorer_width, 500);
+        assert_eq!(invalid.designer.inspector_width, 180);
+        assert_eq!(invalid.designer.zoom_percent, 25);
+        assert_eq!(invalid.designer.grid_points, 24);
+    }
+
     #[test]
     fn preferences_only_remember_input_paths() {
         let i = OPERATIONS

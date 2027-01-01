@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Local IDE layout preferences now preserve explorer width/visibility, properties and AI panes, output/problems panels, and separate workspace/standalone designer inspector width, zoom, grid and snapping. Reset and explicit save actions are available; normal exit saves too. Old settings use defaults, and values are bounded. No source or project path is added by the layout schema.
+
 - Direct click selection of generated Frame/MultiPage children and MultiPage design tabs; drag selected editable leaf controls in container-local coordinates with optional grid snapping and visible pending geometry, text and appearance. Pending edits block navigation to another child/page until applied or reset. Native containers remain read-only.
 - Extended the form event catalog with explicit QueryClose, indexed MultiPage/TabStrip Click, TextBox KeyPress and BeforeUpdate signatures, and selected additional parameterless events.
 
