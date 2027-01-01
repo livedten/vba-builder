@@ -662,216 +662,216 @@ impl ProjectEditor {
                 ui.vertical(|ui| {
                     ui.set_width(tree_width);
                     ui.strong(t("Project explorer", "Дерево проекта"));
-            let mut select = None;
-            egui::ScrollArea::vertical()
-                .id_salt("workspace_tree")
-                .max_height((ui.ctx().screen_rect().height() * 0.55).max(240.))
-                .show(ui, |ui| {
-                    for (kind, label) in [
-                        (Kind::Standard, t("Modules", "Модули")),
-                        (Kind::Class, t("Classes", "Классы")),
-                        (Kind::Form, t("UserForms", "Формы")),
-                        (Kind::Document, t("Documents", "Документы")),
-                        (Kind::Other, t("Other", "Прочее")),
-                    ] {
-                        if !work.components().iter().any(|c| c.kind == kind) {
-                            continue;
-                        }
-                        egui::CollapsingHeader::new(label)
-                            .default_open(true)
-                            .show(ui, |ui| {
-                                for (i, c) in work
-                                    .components()
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, c)| c.kind == kind)
-                                {
-                                    let body = self.drafts.get(&i).unwrap_or(&c.body);
-                                    let count = if self.query.is_empty() {
-                                        0
-                                    } else {
-                                        body.matches(&self.query).count()
-                                    };
-                                    let mut label = c.name.clone();
-                                    if self.drafts.contains_key(&i) {
-                                        label.push_str(" *");
-                                    }
-                                    if !c.editable {
-                                        label.push_str(" 🔒");
-                                    }
-                                    if !self.query.is_empty() {
-                                        label.push_str(&format!(" ({count})"));
-                                    }
-                                    if ui
-                                        .selectable_label(self.selected == Some(i), label)
-                                        .clicked()
-                                    {
-                                        select = Some(i);
-                                    }
+                    let mut select = None;
+                    egui::ScrollArea::vertical()
+                        .id_salt("workspace_tree")
+                        .max_height((ui.ctx().screen_rect().height() * 0.55).max(240.))
+                        .show(ui, |ui| {
+                            for (kind, label) in [
+                                (Kind::Standard, t("Modules", "Модули")),
+                                (Kind::Class, t("Classes", "Классы")),
+                                (Kind::Form, t("UserForms", "Формы")),
+                                (Kind::Document, t("Documents", "Документы")),
+                                (Kind::Other, t("Other", "Прочее")),
+                            ] {
+                                if !work.components().iter().any(|c| c.kind == kind) {
+                                    continue;
                                 }
-                            });
+                                egui::CollapsingHeader::new(label)
+                                    .default_open(true)
+                                    .show(ui, |ui| {
+                                        for (i, c) in work
+                                            .components()
+                                            .iter()
+                                            .enumerate()
+                                            .filter(|(_, c)| c.kind == kind)
+                                        {
+                                            let body = self.drafts.get(&i).unwrap_or(&c.body);
+                                            let count = if self.query.is_empty() {
+                                                0
+                                            } else {
+                                                body.matches(&self.query).count()
+                                            };
+                                            let mut label = c.name.clone();
+                                            if self.drafts.contains_key(&i) {
+                                                label.push_str(" *");
+                                            }
+                                            if !c.editable {
+                                                label.push_str(" 🔒");
+                                            }
+                                            if !self.query.is_empty() {
+                                                label.push_str(&format!(" ({count})"));
+                                            }
+                                            if ui
+                                                .selectable_label(self.selected == Some(i), label)
+                                                .clicked()
+                                            {
+                                                select = Some(i);
+                                            }
+                                        }
+                                    });
+                            }
+                        });
+                    if let Some(i) = select {
+                        self.open_tab(i);
                     }
-                });
-            if let Some(i) = select {
-                self.open_tab(i);
-            }
 
                 });
                 ui.separator();
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
-            let mut close = None;
-            ui.horizontal_wrapped(|ui| {
-                for &i in &self.tabs {
-                    let c = &work.components()[i];
-                    let label = format!(
-                        "{}{}",
-                        c.name,
-                        if self.drafts.contains_key(&i) {
-                            " *"
-                        } else {
-                            ""
-                        }
-                    );
-                    if ui
-                        .selectable_label(self.selected == Some(i), label)
-                        .clicked()
-                    {
-                        self.confirm_remove = false;
-                        self.selected = Some(i);
-                    }
-                    if ui
-                        .small_button("×")
-                        .on_hover_text(t(
-                            "Close tab; retain draft",
-                            "Закрыть вкладку, сохранив черновик",
-                        ))
-                        .clicked()
-                    {
-                        close = Some(i);
-                    }
-                }
-            });
-            if let Some(i) = close {
-                self.tabs.retain(|&j| j != i);
-                if self.selected == Some(i) {
-                    self.selected = self.tabs.last().copied();
-                }
-            }
-            if let Some(i) = self.selected {
-                let c = &work.components()[i];
-                ui.label(RichText::new(format!("{} — {}", c.name, c.kind)).strong());
-                if c.kind == Kind::Form && c.editable
-                    && ui.button(t("Open form designer", "Открыть конструктор формы")).clicked()
-                {
-                    let drafts = self.drafts.clone();
-                    let work = work.clone();
-                    self.start(move || {
-                        work.validate_drafts(&drafts).map_err(|e| e.to_string())?;
-                        work.edit_form(i, drafts.get(&i).map(String::as_str))
-                            .map(|session| JobResult::Design(i, Arc::new(session)))
-                            .map_err(|e| e.to_string())
-                    });
-                    return;
-                }
-                if !c.editable {
-                    ui.label(t("Read-only component (first 32,768 characters)", "Только чтение (первые 32 768 символов)"));
-                } else if ui.add_enabled(self.drafts.contains_key(&i), egui::Button::new(t("Reset component", "Сбросить компонент"))).clicked() {
-                    self.record_revision();
-                    self.drafts.remove(&i);
-                    self.jump = None;
-                }
-                let mut body = if c.editable {
-                    self.drafts.get(&i).unwrap_or(&c.body).clone()
-                } else {
-                    c.body.chars().take(32_768).collect()
-                };
-                let procs = navigation::procedures(&body);
-                ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_id_salt(("procedure", self.generation, i))
-                        .selected_text(t("Go to procedure…", "Перейти к процедуре…"))
-                        .show_ui(ui, |ui| {
-                            if procs.len() == navigation::RESULTS_LIMIT { ui.label(t("First 100 declarations", "Первые 100 объявлений")); }
-                            for p in &procs {
-                                if ui.selectable_label(false, format!("{} {} · L{}", p.kind, p.name, p.line)).clicked() {
-                                    self.jump = Some(p.span.clone());
+                    let mut close = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for &i in &self.tabs {
+                            let c = &work.components()[i];
+                            let label = format!(
+                                "{}{}",
+                                c.name,
+                                if self.drafts.contains_key(&i) {
+                                    " *"
+                                } else {
+                                    ""
                                 }
+                            );
+                            if ui
+                                .selectable_label(self.selected == Some(i), label)
+                                .clicked()
+                            {
+                                self.confirm_remove = false;
+                                self.selected = Some(i);
                             }
-                        });
-                    if c.editable {
-                        ui.checkbox(&mut self.completion, t("Completion", "Автодополнение"));
-                    }
-                });
-                let color = ui.visuals().text_color();
-                let dark = ui.visuals().dark_mode;
-                let mut layouter = |ui: &egui::Ui, text: &str, _: f32| {
-                    let mut job = highlight(text, color, dark);
-                    job.wrap.max_width = f32::INFINITY;
-                    ui.fonts(|f| f.layout_job(job))
-                };
-                let id = ui.make_persistent_id(("component", self.generation, i));
-                let jump = self.jump.take().filter(|r| r.end <= body.chars().count());
-                if let Some(span) = &jump {
-                    set_selection(ui, id, span.clone());
-                }
-                let mut cursor = None;
-                egui::ScrollArea::both()
-                    .id_salt(("workspace_code", self.generation, i))
-                    .max_height((ui.ctx().screen_rect().height() * 0.55).max(240.))
-                    .show(ui, |ui| {
-                        ui.horizontal_top(|ui| {
-                            let lines = body.bytes().filter(|b| *b == b'\n').count() + 1;
-                            let numbers = (1..=lines).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
-                            ui.label(RichText::new(numbers).font(FontId::monospace(13.)).weak());
-                            let output = egui::TextEdit::multiline(&mut body)
-                                .id(id).interactive(c.editable).code_editor()
-                                .font(FontId::monospace(13.)).desired_width(ui.available_width().max(200.)).desired_rows(12)
-                                .layouter(&mut layouter).show(ui);
-                            if let Some(span) = &jump {
-                                let pos = output.galley.pos_from_cursor(&output.galley.from_ccursor(egui::text::CCursor::new(span.start)));
-                                ui.scroll_to_rect(pos.translate(output.galley_pos.to_vec2()), Some(egui::Align::Center));
+                            if ui
+                                .small_button("×")
+                                .on_hover_text(t(
+                                    "Close tab; retain draft",
+                                    "Закрыть вкладку, сохранив черновик",
+                                ))
+                                .clicked()
+                            {
+                                close = Some(i);
                             }
-                            cursor = output.state.cursor.char_range().filter(|r| r.primary.index == r.secondary.index).map(|r| r.primary.index);
-                        });
+                        }
                     });
-                if c.editable {
-                    if self.completion && let Some(cursor) = cursor
-                        && let Some((span, word)) = navigation::prefix(&body, cursor)
-                    {
-                        let mut names = Vec::new();
-                        for (j, component) in work.components().iter().enumerate() {
-                            if j == i { names.extend(procs.iter().map(|p| p.name.clone())); }
-                            else { names.extend(navigation::procedures(self.drafts.get(&j).unwrap_or(&component.body)).into_iter().map(|p| p.name)); }
+                    if let Some(i) = close {
+                        self.tabs.retain(|&j| j != i);
+                        if self.selected == Some(i) {
+                            self.selected = self.tabs.last().copied();
                         }
-                        let candidates = navigation::suggestions(word, names.iter().map(String::as_str));
-                        let mut chosen = None;
-                        if !candidates.is_empty() {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(t("Suggestions:", "Подсказки:"));
-                                for candidate in candidates {
-                                    if ui.small_button(&candidate).clicked() { chosen = Some(candidate); }
-                                }
-                            });
-                        }
-                        if let Some(candidate) = chosen
-                            && let Some(next) = navigation::complete(&body, span.clone(), word, &candidate, LIMIT)
+                    }
+                    if let Some(i) = self.selected {
+                        let c = &work.components()[i];
+                        ui.label(RichText::new(format!("{} — {}", c.name, c.kind)).strong());
+                        if c.kind == Kind::Form && c.editable
+                            && ui.button(t("Open form designer", "Открыть конструктор формы")).clicked()
                         {
-                            let end = span.start + candidate.chars().count();
-                            body = next;
-                            set_selection(ui, id, end..end);
+                            let drafts = self.drafts.clone();
+                            let work = work.clone();
+                            self.start(move || {
+                                work.validate_drafts(&drafts).map_err(|e| e.to_string())?;
+                                work.edit_form(i, drafts.get(&i).map(String::as_str))
+                                    .map(|session| JobResult::Design(i, Arc::new(session)))
+                                    .map_err(|e| e.to_string())
+                            });
+                            return;
                         }
-                    }
-                    if body.len() <= LIMIT {
-                        if &body != self.drafts.get(&i).unwrap_or(&c.body) {
+                        if !c.editable {
+                            ui.label(t("Read-only component (first 32,768 characters)", "Только чтение (первые 32 768 символов)"));
+                        } else if ui.add_enabled(self.drafts.contains_key(&i), egui::Button::new(t("Reset component", "Сбросить компонент"))).clicked() {
                             self.record_revision();
-                            if body == c.body { self.drafts.remove(&i); }
-                            else { self.drafts.insert(i, body); }
+                            self.drafts.remove(&i);
+                            self.jump = None;
                         }
-                    } else {
-                        self.message = t("Draft size limit exceeded.", "Превышен лимит черновика.").into();
+                        let mut body = if c.editable {
+                            self.drafts.get(&i).unwrap_or(&c.body).clone()
+                        } else {
+                            c.body.chars().take(32_768).collect()
+                        };
+                        let procs = navigation::procedures(&body);
+                        ui.horizontal_wrapped(|ui| {
+                            egui::ComboBox::from_id_salt(("procedure", self.generation, i))
+                                .selected_text(t("Go to procedure…", "Перейти к процедуре…"))
+                                .show_ui(ui, |ui| {
+                                    if procs.len() == navigation::RESULTS_LIMIT { ui.label(t("First 100 declarations", "Первые 100 объявлений")); }
+                                    for p in &procs {
+                                        if ui.selectable_label(false, format!("{} {} · L{}", p.kind, p.name, p.line)).clicked() {
+                                            self.jump = Some(p.span.clone());
+                                        }
+                                    }
+                                });
+                            if c.editable {
+                                ui.checkbox(&mut self.completion, t("Completion", "Автодополнение"));
+                            }
+                        });
+                        let color = ui.visuals().text_color();
+                        let dark = ui.visuals().dark_mode;
+                        let mut layouter = |ui: &egui::Ui, text: &str, _: f32| {
+                            let mut job = highlight(text, color, dark);
+                            job.wrap.max_width = f32::INFINITY;
+                            ui.fonts(|f| f.layout_job(job))
+                        };
+                        let id = ui.make_persistent_id(("component", self.generation, i));
+                        let jump = self.jump.take().filter(|r| r.end <= body.chars().count());
+                        if let Some(span) = &jump {
+                            set_selection(ui, id, span.clone());
+                        }
+                        let mut cursor = None;
+                        egui::ScrollArea::both()
+                            .id_salt(("workspace_code", self.generation, i))
+                            .max_height((ui.ctx().screen_rect().height() * 0.55).max(240.))
+                            .show(ui, |ui| {
+                                ui.horizontal_top(|ui| {
+                                    let lines = body.bytes().filter(|b| *b == b'\n').count() + 1;
+                                    let numbers = (1..=lines).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
+                                    ui.label(RichText::new(numbers).font(FontId::monospace(13.)).weak());
+                                    let output = egui::TextEdit::multiline(&mut body)
+                                        .id(id).interactive(c.editable).code_editor()
+                                        .font(FontId::monospace(13.)).desired_width(ui.available_width().max(200.)).desired_rows(12)
+                                        .layouter(&mut layouter).show(ui);
+                                    if let Some(span) = &jump {
+                                        let pos = output.galley.pos_from_cursor(&output.galley.from_ccursor(egui::text::CCursor::new(span.start)));
+                                        ui.scroll_to_rect(pos.translate(output.galley_pos.to_vec2()), Some(egui::Align::Center));
+                                    }
+                                    cursor = output.state.cursor.char_range().filter(|r| r.primary.index == r.secondary.index).map(|r| r.primary.index);
+                                });
+                            });
+                        if c.editable {
+                            if self.completion && let Some(cursor) = cursor
+                                && let Some((span, word)) = navigation::prefix(&body, cursor)
+                            {
+                                let mut names = Vec::new();
+                                for (j, component) in work.components().iter().enumerate() {
+                                    if j == i { names.extend(procs.iter().map(|p| p.name.clone())); }
+                                    else { names.extend(navigation::procedures(self.drafts.get(&j).unwrap_or(&component.body)).into_iter().map(|p| p.name)); }
+                                }
+                                let candidates = navigation::suggestions(word, names.iter().map(String::as_str));
+                                let mut chosen = None;
+                                if !candidates.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(t("Suggestions:", "Подсказки:"));
+                                        for candidate in candidates {
+                                            if ui.small_button(&candidate).clicked() { chosen = Some(candidate); }
+                                        }
+                                    });
+                                }
+                                if let Some(candidate) = chosen
+                                    && let Some(next) = navigation::complete(&body, span.clone(), word, &candidate, LIMIT)
+                                {
+                                    let end = span.start + candidate.chars().count();
+                                    body = next;
+                                    set_selection(ui, id, end..end);
+                                }
+                            }
+                            if body.len() <= LIMIT {
+                                if &body != self.drafts.get(&i).unwrap_or(&c.body) {
+                                    self.record_revision();
+                                    if body == c.body { self.drafts.remove(&i); }
+                                    else { self.drafts.insert(i, body); }
+                                }
+                            } else {
+                                self.message = t("Draft size limit exceeded.", "Превышен лимит черновика.").into();
+                            }
+                        }
                     }
-                }
-            }
 
                 });
             });
