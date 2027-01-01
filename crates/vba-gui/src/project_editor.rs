@@ -1,7 +1,7 @@
 //! Focus multi-component workspace. Checkpoints are explicit local files.
+use crate::ide_icons::{self, Icon};
 use crate::{code_editor::highlight, form_designer::Designer, navigation, operations::Language};
 use eframe::egui::{self, FontId, RichText};
-use crate::ide_icons::{self, Icon};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
@@ -501,13 +501,26 @@ impl ProjectEditor {
                         }
                     });
                     if ide_icons::button(ui, Icon::Folder, "", false, None)
-                        .on_hover_text(t("Open project…", "Открыть проект…")).clicked() {
+                        .on_hover_text(t("Open project…", "Открыть проект…"))
+                        .clicked()
+                    {
                         self.file_panel = true;
                     }
-                    if ide_icons::button(ui, Icon::Build, t("Build", "Сборка"), self.build_panel, None).clicked() {
+                    if ide_icons::button(
+                        ui,
+                        Icon::Build,
+                        t("Build", "Сборка"),
+                        self.build_panel,
+                        None,
+                    )
+                    .clicked()
+                    {
                         self.build_panel = !self.build_panel;
                     }
-                    if ide_icons::button(ui, Icon::Search, "", self.search_panel, None).on_hover_text(t("Search", "Поиск")).clicked() {
+                    if ide_icons::button(ui, Icon::Search, "", self.search_panel, None)
+                        .on_hover_text(t("Search", "Поиск"))
+                        .clicked()
+                    {
                         self.search_panel = !self.search_panel;
                     }
                 })
@@ -1783,4 +1796,3 @@ mod tests {
         }
     }
 }
-

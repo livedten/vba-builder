@@ -619,14 +619,20 @@ pub enum ToolboxControl {
     TextBox,
     ComboBox,
     CheckBox,
+    ListBox,
+    OptionButton,
+    ToggleButton,
 }
 impl ToolboxControl {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Label,
         Self::CommandButton,
         Self::TextBox,
         Self::ComboBox,
         Self::CheckBox,
+        Self::ListBox,
+        Self::OptionButton,
+        Self::ToggleButton,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -635,8 +641,22 @@ impl ToolboxControl {
             Self::TextBox => "TextBox",
             Self::ComboBox => "ComboBox",
             Self::CheckBox => "CheckBox",
+            Self::ListBox => "ListBox",
+            Self::OptionButton => "OptionButton",
+            Self::ToggleButton => "ToggleButton",
         }
     }
+    fn has_caption(self) -> bool {
+        matches!(
+            self,
+            Self::Label
+                | Self::CommandButton
+                | Self::CheckBox
+                | Self::OptionButton
+                | Self::ToggleButton
+        )
+    }
+
     fn class(self) -> u16 {
         match self {
             Self::Label => 21,
@@ -644,6 +664,9 @@ impl ToolboxControl {
             Self::TextBox => 23,
             Self::ComboBox => 25,
             Self::CheckBox => 26,
+            Self::ListBox => 24,
+            Self::OptionButton => 27,
+            Self::ToggleButton => 28,
         }
     }
 }
@@ -685,7 +708,7 @@ fn object_record(kind: ToolboxControl, name: &str, size: [i32; 2]) -> Result<Vec
         pad4(&mut b);
         add_point(&mut b, size);
     } else {
-        let caption = kind == ToolboxControl::CheckBox;
+        let caption = kind.has_caption();
         let mask = (1u64 << 31) | (1 << 8) | (1 << 6) | 1 | if caption { 1 << 23 } else { 0 };
         b.extend(mask.to_le_bytes());
         // VariousPropertyBits: documented defaults, with Editable set for text/combo,
@@ -693,14 +716,21 @@ fn object_record(kind: ToolboxControl, name: &str, size: [i32; 2]) -> Result<Vec
         let bits = match kind {
             ToolboxControl::TextBox => 0x2c80481bu32,
             ToolboxControl::ComboBox => 0x2c80401b,
-            ToolboxControl::CheckBox => 0x2c80081b,
+            ToolboxControl::CheckBox
+            | ToolboxControl::ListBox
+            | ToolboxControl::OptionButton
+            | ToolboxControl::ToggleButton => 0x2c80081b,
             _ => unreachable!(),
         };
         b.extend(bits.to_le_bytes());
         b.push(match kind {
             ToolboxControl::TextBox => 1,
+            ToolboxControl::ListBox => 2,
             ToolboxControl::ComboBox => 3,
-            _ => 4,
+            ToolboxControl::CheckBox => 4,
+            ToolboxControl::OptionButton => 5,
+            ToolboxControl::ToggleButton => 6,
+            _ => unreachable!(),
         });
         pad4(&mut b);
         if caption {
@@ -895,13 +925,7 @@ pub(crate) fn edit_structure(
                 depth: 0,
                 position: Some(*position),
                 size: Some(*size),
-                caption: matches!(
-                    kind,
-                    ToolboxControl::Label
-                        | ToolboxControl::CommandButton
-                        | ToolboxControl::CheckBox
-                )
-                .then(|| name.clone()),
+                caption: kind.has_caption().then(|| name.clone()),
                 value: None,
                 detail_warning: None,
             });
@@ -1751,6 +1775,47 @@ mod tests {
     }
 
     #[test]
+    fn new_morph_controls_have_documented_style_and_editable_captions() {
+        for (kind, class, display, caption) in [
+            (ToolboxControl::ListBox, 24, 2, false),
+            (ToolboxControl::OptionButton, 27, 5, true),
+            (ToolboxControl::ToggleButton, 28, 6, true),
+        ] {
+            let name = format!("{}1", kind.name());
+            let mut c = Control {
+                name: name.clone(),
+                class_index: class,
+                depth: 0,
+                position: Some([10, 20]),
+                size: Some([1200, 500]),
+                caption: None,
+                value: None,
+                detail_warning: None,
+            };
+            let o = object_record(kind, &name, [1200, 500]).unwrap();
+            // The mask (8 bytes) follows the 4-byte record header.
+            assert_eq!(
+                u32::from_le_bytes(o[12..16].try_into().unwrap()),
+                0x2c80081b
+            );
+            assert_eq!(o[16], display);
+            details(&mut c, &o).unwrap();
+            assert_eq!(c.kind(), kind.name());
+            assert_eq!(c.caption.as_deref(), caption.then_some(name.as_str()));
+            assert_eq!(c.size, Some([1200, 500]));
+            if caption {
+                assert_eq!(text_property(&c, &o).unwrap(), TextProperty::Caption);
+                let changed = rewrite_text(&c, &o, TextProperty::Caption, "Проверка").unwrap();
+                details(&mut c, &changed).unwrap();
+                assert_eq!(c.caption.as_deref(), Some("Проверка"));
+                assert_eq!(c.size, Some([1200, 500]));
+            } else {
+                assert!(text_property(&c, &o).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn toolbox_roundtrip_all_types_and_keep_records() {
         let (mut f, mut o) = structural_fixture();
         let initial = controls(&f, &o).unwrap();
@@ -1784,9 +1849,11 @@ mod tests {
             o = no;
         }
         let p = parse_layout(&f, &o).unwrap();
-        assert_eq!(p.records.len(), 6);
-        assert_eq!(p.records.last().unwrap().meta.id, Some(14));
-        assert_eq!(p.records.last().unwrap().meta.tab, Some(5));
+        let added = ToolboxControl::ALL.len();
+        let last_id = 9 + added as u32;
+        assert_eq!(p.records.len(), 1 + added);
+        assert_eq!(p.records.last().unwrap().meta.id, Some(last_id));
+        assert_eq!(p.records.last().unwrap().meta.tab, Some(added as i16));
         let before = controls(&f, &o).unwrap();
         let (nf, no, expected) =
             edit_structure(&f, &o, &StructureEdit::Remove { index: 1 }).unwrap();
@@ -1802,8 +1869,8 @@ mod tests {
         let p = parse_layout(&nf, &no).unwrap();
         assert_eq!(p.records[1].meta.id, Some(11));
         assert_eq!(p.records[1].meta.tab, Some(1));
-        assert_eq!(p.records.last().unwrap().meta.tab, Some(4));
-        assert_eq!(u32::from_le_bytes(nf[8..12].try_into().unwrap()), 14);
+        assert_eq!(p.records.last().unwrap().meta.tab, Some(added as i16 - 1));
+        assert_eq!(u32::from_le_bytes(nf[8..12].try_into().unwrap()), last_id);
         assert_eq!(&no[p.records[0].object.clone()], &original_object);
     }
     #[test]

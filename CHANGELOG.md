@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Shared DPI-scaled outline icons for the Focus IDE activity rail, toolbar, project components, editor tabs and Problems/Output.
-- Compact UserForm Toolbox with Pointer and all 15 pictured control icons. Insertion remains enabled only for the existing verified flat-form control types; other controls are disabled with explanatory tooltips. RefEdit is Excel-specific. Escape cancels placement.
+- Compact UserForm Toolbox with Pointer and all 15 pictured control icons. Insertion supports eight built-in flat-form control types; other controls are disabled with explanatory tooltips. RefEdit is Excel-specific. Escape cancels placement.
+- Added ListBox, OptionButton and ToggleButton insertion with documented MorphData DisplayStyle, size and default flags; caption editing for OptionButton/ToggleButton; full FRM/FRX reopen regression test. Improved approximate checkbox/radio/toggle/list previews and replaced ComboBox glyph with a vector chevron.
 - Added synthetic icon rendering and toolbox coverage tests; native visual and host verification pending.
 
 ## 0.9.27-alpha.1 (test prerelease)

@@ -1,5 +1,8 @@
 //! Focus form geometry editor; never creates a native ActiveX control.
-use crate::{ide_icons::{self, Icon}, operations::Language};
+use crate::{
+    ide_icons::{self, Icon},
+    operations::Language,
+};
 use eframe::egui::{self, Color32, RichText};
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -293,7 +296,12 @@ fn next_control(
         kind,
         name,
         position,
-        size: [1600, 500],
+        size: match kind {
+            ToolboxControl::ListBox => [2600, 1800],
+            ToolboxControl::ComboBox => [2400, 500],
+            ToolboxControl::CheckBox | ToolboxControl::OptionButton => [2200, 500],
+            _ => [1600, 500],
+        },
     })
 }
 
@@ -962,7 +970,10 @@ impl Designer {
                         let label = c.kind() == "Label";
                         let fill = match c.kind() {
                             "TextBox" | "ComboBox" | "ListBox" => Color32::WHITE,
-                            "Label" => Color32::from_rgb(224, 228, 234),
+                            "Label" | "CheckBox" | "OptionButton" => Color32::from_rgb(224, 228, 234),
+                            "ToggleButton" if c.value.as_deref() == Some("1") => {
+                                Color32::from_rgb(173, 191, 215)
+                            }
                             _ => Color32::from_rgb(209, 217, 228),
                         };
                         let style = self
@@ -1034,32 +1045,71 @@ impl Designer {
                         let font_px = style
                             .and_then(|s| s.font.as_ref())
                             .map_or(12., |f| f.height_twips as f32 / 15.);
+                        let fg = style
+                            .and_then(|s| s.fore_color)
+                            .and_then(rgb_color)
+                            .unwrap_or(Color32::from_rgb(29, 35, 43));
+                        let centered = matches!(c.kind(), "CommandButton" | "ToggleButton");
+                        let indicator = matches!(c.kind(), "CheckBox" | "OptionButton");
+                        let indicator_size = (cr.height() - 6.).clamp(5., 14.);
+                        if indicator {
+                            let rect = egui::Rect::from_center_size(
+                                cr.left_center() + egui::vec2(4. + indicator_size / 2., 0.),
+                                egui::Vec2::splat(indicator_size),
+                            );
+                            let stroke = egui::Stroke::new(1., fg);
+                            if c.kind() == "CheckBox" {
+                                p.rect_filled(rect, 1., Color32::WHITE);
+                                p.rect_stroke(rect, 1., stroke, egui::StrokeKind::Inside);
+                                if c.value.as_deref() == Some("1") {
+                                    p.add(egui::Shape::line(
+                                        vec![
+                                            rect.left_center() + egui::vec2(2., 0.),
+                                            rect.center() + egui::vec2(-1., 3.),
+                                            rect.right_top() + egui::vec2(-2., 2.),
+                                        ],
+                                        stroke,
+                                    ));
+                                }
+                            } else {
+                                p.circle_filled(rect.center(), indicator_size / 2., Color32::WHITE);
+                                p.circle_stroke(rect.center(), indicator_size / 2., stroke);
+                                if c.value.as_deref() == Some("1") {
+                                    p.circle_filled(rect.center(), indicator_size / 4., fg);
+                                }
+                            }
+                        }
                         p.text(
-                            if c.kind() == "CommandButton" {
+                            if centered {
                                 cr.center()
+                            } else if indicator {
+                                cr.left_center() + egui::vec2(indicator_size + 8., 0.)
+                            } else if c.kind() == "ListBox" {
+                                cr.left_top() + egui::vec2(4., 4.)
                             } else {
                                 cr.left_center() + egui::vec2(4., 0.)
                             },
-                            if c.kind() == "CommandButton" {
+                            if centered {
                                 egui::Align2::CENTER_CENTER
+                            } else if c.kind() == "ListBox" {
+                                egui::Align2::LEFT_TOP
                             } else {
                                 egui::Align2::LEFT_CENTER
                             },
                             title,
                             egui::FontId::proportional((font_px * scale).clamp(7., 72.)),
-                            style
-                                .and_then(|s| s.fore_color)
-                                .and_then(rgb_color)
-                                .unwrap_or(Color32::from_rgb(29, 35, 43)),
+                            fg,
                         );
                         if c.kind() == "ComboBox" {
-                            p.text(
-                                cr.right_center() - egui::vec2(3., 0.),
-                                egui::Align2::RIGHT_CENTER,
-                                "▾",
-                                egui::FontId::proportional(12.),
-                                Color32::DARK_GRAY,
-                            );
+                            let center = cr.right_center() - egui::vec2(8., 0.);
+                            p.add(egui::Shape::line(
+                                vec![
+                                    center + egui::vec2(-4., -2.),
+                                    center + egui::vec2(0., 2.),
+                                    center + egui::vec2(4., -2.),
+                                ],
+                                egui::Stroke::new(1.2, Color32::DARK_GRAY),
+                            ));
                         }
                     }
                 });
@@ -1389,11 +1439,7 @@ impl Designer {
                             for kind in ToolboxControl::ALL { ui.selectable_value(&mut self.toolbox_kind,kind,kind.name()); }
                         });
                         if ui.add_enabled(allow,egui::Button::new(t("Add control","Добавить элемент"))).clicked() {
-                            let name=(1..=2049).map(|i|format!("{}{}",self.toolbox_kind.name(),i))
-                                .find(|name| !m.controls.iter().any(|c|c.name.eq_ignore_ascii_case(name)));
-                            if let Some(name)=name {
-                                action=Some(StructureEdit::Add{kind:self.toolbox_kind,name,position:[200,200],size:[1600,500]});
-                            }
+                            action = next_control(m, self.toolbox_kind, [200, 200]);
                         }
                         if ui.add_enabled(allow,egui::Button::new(if self.placing {t("Cancel placement","Отменить размещение")} else {t("Place on canvas","Разместить на форме")})).clicked(){self.placing = !self.placing;}
                     });
@@ -1424,50 +1470,55 @@ impl Designer {
                 "Примените свойства перед выбором другого элемента или сохраните всё.",
             ));
         }
-        ui.collapsing(t("Control hierarchy", "Дерево элементов"), |ui| {
-            ui.heading(t("Controls", "Компоненты"));
-            egui::ScrollArea::vertical()
-                .id_salt("form_tree")
-                .max_height(240.)
-                .show(ui, |ui| {
-                    for (i, c) in m.controls.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            if can_edit && editable(c) {
-                                let mut checked = self.group.contains(&i);
-                                if ui
-                                    .checkbox(&mut checked, "")
-                                    .on_hover_text(t(
-                                        "Include in alignment group",
-                                        "Включить в группу выравнивания",
-                                    ))
-                                    .changed()
-                                {
-                                    if checked {
-                                        self.group.insert(i);
-                                    } else {
-                                        self.group.remove(&i);
+        ui.collapsing(
+            t("Control hierarchy", "Дерево элементов"),
+            |ui| {
+                ui.heading(t("Controls", "Компоненты"));
+                egui::ScrollArea::vertical()
+                    .id_salt("form_tree")
+                    .max_height(240.)
+                    .show(ui, |ui| {
+                        for (i, c) in m.controls.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                if can_edit && editable(c) {
+                                    let mut checked = self.group.contains(&i);
+                                    if ui
+                                        .checkbox(&mut checked, "")
+                                        .on_hover_text(t(
+                                            "Include in alignment group",
+                                            "Включить в группу выравнивания",
+                                        ))
+                                        .changed()
+                                    {
+                                        if checked {
+                                            self.group.insert(i);
+                                        } else {
+                                            self.group.remove(&i);
+                                        }
                                     }
                                 }
-                            }
-                            if ui
-                                .selectable_label(
-                                    self.selected == Some(i),
-                                    format!(
-                                        "{}{}  [{}]{}",
-                                        "  ".repeat(usize::from(c.depth.min(8))),
-                                        c.name,
-                                        c.kind(),
-                                        if c.size.is_none() { " *" } else { "" }
-                                    ),
-                                )
-                                .clicked() && (!draft_dirty || self.selected==Some(i)) && !saving
-                            {
-                                self.selected = Some(i);
-                            }
-                        });
-                    }
-                });
-        });
+                                if ui
+                                    .selectable_label(
+                                        self.selected == Some(i),
+                                        format!(
+                                            "{}{}  [{}]{}",
+                                            "  ".repeat(usize::from(c.depth.min(8))),
+                                            c.name,
+                                            c.kind(),
+                                            if c.size.is_none() { " *" } else { "" }
+                                        ),
+                                    )
+                                    .clicked()
+                                    && (!draft_dirty || self.selected == Some(i))
+                                    && !saving
+                                {
+                                    self.selected = Some(i);
+                                }
+                            });
+                        }
+                    });
+            },
+        );
         if self
             .text_draft
             .as_ref()
@@ -1743,4 +1794,3 @@ mod tests {
         assert!(!editor.busy());
     }
 }
-

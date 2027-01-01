@@ -2453,6 +2453,66 @@ fn blank_form_and_combined_staging_write_once() {
 }
 
 #[test]
+fn toolbox_new_morph_controls_survive_frm_frx_reopen() {
+    use vba_core::{
+        form_preview::{StructureEdit, TextProperty, ToolboxControl},
+        vbeform::LayoutSession,
+    };
+    let temp = Temp::new();
+    let mut form = LayoutSession::blank("UserForm1", "Toolbox", [6000, 4000], false, 1251).unwrap();
+    let original_code = form.code_body().unwrap();
+    for (index, kind) in [
+        ToolboxControl::ListBox,
+        ToolboxControl::OptionButton,
+        ToolboxControl::ToggleButton,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("{}1", kind.name());
+        form = form
+            .stage_structure(&StructureEdit::Add {
+                kind,
+                name,
+                position: [200, 200 + index as i32 * 1000],
+                size: [2200, 500],
+            })
+            .unwrap();
+        assert_eq!(form.preview().controls[index].kind(), kind.name());
+        if kind != ToolboxControl::ListBox {
+            form = form
+                .stage_text(index, TextProperty::Caption, "Проверка")
+                .unwrap();
+        }
+    }
+    let out = temp.0.join("toolbox");
+    form.write_new(&out).unwrap();
+    let reopened = LayoutSession::from_pair(
+        &out.join("UserForm1.frm"),
+        &out.join("UserForm1.frx"),
+        1251,
+    )
+    .unwrap();
+    assert_eq!(reopened.preview(), form.preview());
+    assert_eq!(reopened.code_body().unwrap(), original_code);
+    assert_eq!(reopened.preview().controls.len(), 3);
+    assert_eq!(
+        reopened.preview().controls[1].caption.as_deref(),
+        Some("Проверка")
+    );
+    assert_eq!(
+        reopened.preview().controls[2].caption.as_deref(),
+        Some("Проверка")
+    );
+    let removed = reopened
+        .stage_structure(&StructureEdit::Remove { index: 1 })
+        .unwrap();
+    assert_eq!(removed.preview().controls.len(), 2);
+    assert_eq!(removed.preview().controls[1].kind(), "ToggleButton");
+    assert_eq!(reopened.preview().controls.len(), 3);
+}
+
+#[test]
 fn staged_form_code_preserves_attributes_resources_and_original() {
     use vba_core::vbeform::LayoutSession;
     let temp = Temp::new();
