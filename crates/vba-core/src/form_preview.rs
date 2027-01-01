@@ -384,7 +384,7 @@ const TABSTRIP_LAYOUT: &[(usize, usize)] = &[
 
 fn tab_strings(data: &mut Read<'_>, len: u32) -> Result<Vec<String>> {
     let len = len as usize;
-    if len > 65536 || !len.is_multiple_of(4) {
+    if len > 65536 || len & 3 != 0 {
         return Err(Error::format("invalid TabStrip string array length"));
     }
     let mut array = Read::new(data.take(len)?);
