@@ -161,6 +161,9 @@ impl ProjectEditor {
     }
 
     fn start(&mut self, job: impl FnOnce() -> Result<JobResult, String> + Send + 'static) {
+        if self.worker.is_some() {
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         match std::thread::Builder::new().spawn(move || {
             let _ = tx.send(job());
@@ -729,7 +732,7 @@ impl ProjectEditor {
                                             } else {
                                                 body.matches(&self.query).count()
                                             };
-                                            let mut label = format!("{} {}", match c.kind { Kind::Standard => "▤", Kind::Class => "◇", Kind::Form => "▣", Kind::Document => "▧", _ => "·" }, c.name);
+                                            let mut label = format!("{} {}", match c.kind { Kind::Standard => "▤", Kind::Class => "◇", Kind::Form => "▣", Kind::Document => "▧", Kind::Other => "·" }, c.name);
                                             if self.drafts.contains_key(&i) {
                                                 label.push_str(" *");
                                             }
