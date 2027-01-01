@@ -124,6 +124,8 @@ pub struct ProjectEditor {
     file_panel: bool,
     management_panel: bool,
     search_panel: bool,
+    build_panel: bool,
+    output_panel: bool,
     explorer_hidden: bool,
     explorer_width: f32,
     structure_requested: bool,
@@ -582,6 +584,7 @@ impl ProjectEditor {
                     }
                 });
                 ui.menu_button(t("View", "Вид"), |ui| {
+                    ui.checkbox(&mut self.output_panel, t("Output", "Вывод"));
                     ui.checkbox(&mut self.ai_sidebar, t("AI assistant", "ИИ-ассистент"));
                     ui.checkbox(&mut self.properties_open, t("Properties", "Свойства"));
                 });
@@ -594,6 +597,9 @@ impl ProjectEditor {
                         ui.close_menu();
                     }
                 });
+                if ui.button(t("Build", "Сборка")).clicked() {
+                    self.build_panel = !self.build_panel;
+                }
                 if ui.button(t("Search", "Поиск")).clicked() {
                     self.search_panel = !self.search_panel;
                 }
@@ -782,7 +788,7 @@ impl ProjectEditor {
         if busy {
             ui.spinner();
         }
-        if !self.message.is_empty() {
+        if !self.message.is_empty() && !self.output_panel {
             ui.label(&self.message);
         }
         let Some(work) = self.work.clone() else {
@@ -1237,7 +1243,6 @@ impl ProjectEditor {
                     if let Some(i) = self.selected {
                         let c = &work.components()[i];
                         ui.label(RichText::new(format!("{} — {}", c.name, c.kind)).strong());
-                        ui.checkbox(&mut self.properties_open, t("Properties", "Свойства"));
                         if self.properties_open {
                             egui::Grid::new(("component_properties", self.generation, i))
                                 .num_columns(2)
@@ -1398,6 +1403,12 @@ impl ProjectEditor {
             if self.worker.is_some() {
                 return;
             }
+            let mut action = None;
+            if self.build_panel {
+                egui::Window::new(t("Build and export", "Сборка и экспорт"))
+                    .open(&mut self.build_panel)
+                    .default_width(620.)
+                    .show(ui.ctx(), |ui| {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.add(
@@ -1421,7 +1432,6 @@ impl ProjectEditor {
             ui.add_enabled_ui(!work.staged(), |ui| {
                 ui.checkbox(&mut self.bundle_template, t("Bundle exact template with export (contains original VBA data)", "Вложить точный шаблон при экспорте (содержит исходные VBA-данные)"));
             });
-            let mut action = None;
             ui.horizontal_wrapped(|ui| {
                 ui.strong(t("Build and export", "Сборка и экспорт"));
                 if ui.button(t("Save SWP as…", "Сохранить SWP как…")).clicked()
@@ -1467,7 +1477,17 @@ impl ProjectEditor {
                     action = Some(2);
                 }
             });
+                    });
+            }
+            if self.output_panel {
+                ui.separator();
+                ui.strong(t("Output", "Вывод"));
+                egui::ScrollArea::vertical().id_salt("project_output").max_height(90.).show(ui, |ui| {
+                    ui.label(&self.message);
+                });
+            }
             if let Some(action) = action {
+                self.output_panel = true;
                 let drafts = self.drafts.clone();
                 let output = PathBuf::from(&self.output);
                 let full = self.full;
