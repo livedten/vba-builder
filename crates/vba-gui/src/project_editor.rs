@@ -707,6 +707,22 @@ impl ProjectEditor {
                     let explorer_filter = self.explorer_filter.trim().to_lowercase();
 
                     ui.label(RichText::new(work.name()).strong());
+                    ui.label(format!(
+                        "{}: {}",
+                        t("Components", "Компоненты"),
+                        work.components().len()
+                    ));
+                    if !self.drafts.is_empty() {
+                        ui.label(RichText::new(format!(
+                            "{}: {}",
+                            t("Unsaved code drafts", "Несохранённые черновики"),
+                            self.drafts.len()
+                        )).strong());
+                    }
+                    if work.staged() {
+                        ui.label(t("Staged project changes", "Изменения структуры проекта"));
+                    }
+
                     ui.horizontal_wrapped(|ui| {
                         if ui.small_button(t("Add component", "Добавить компонент")).clicked() {
                             self.component_name.clear();
