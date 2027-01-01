@@ -326,7 +326,9 @@ impl ProjectEditor {
             return;
         }
         let show_file = self.work.is_none();
-        if self.new_project_requested && !show_file { self.file_panel = true; }
+        if self.new_project_requested && !show_file {
+            self.file_panel = true;
+        }
         if show_file {
             ui.add_enabled_ui(!busy, |ui| {
                 let mut picked_project = false;
@@ -498,7 +500,6 @@ impl ProjectEditor {
                     ));
                 });
             });
-    
         } else {
             ui.horizontal_wrapped(|ui| {
                 ui.menu_button(t("File", "Файл"), |ui| {
@@ -516,9 +517,17 @@ impl ProjectEditor {
                     ui.checkbox(&mut self.properties_open, t("Properties", "Свойства"));
                 });
                 ui.menu_button(t("Project", "Проект"), |ui| {
-                    if ui.button(t("Components and references", "Компоненты и ссылки")).clicked() { self.management_panel = true; ui.close_menu(); }
+                    if ui
+                        .button(t("Components and references", "Компоненты и ссылки"))
+                        .clicked()
+                    {
+                        self.management_panel = true;
+                        ui.close_menu();
+                    }
                 });
-                if ui.button(t("Search", "Поиск")).clicked() { self.search_panel = !self.search_panel; }
+                if ui.button(t("Search", "Поиск")).clicked() {
+                    self.search_panel = !self.search_panel;
+                }
             });
             if self.file_panel {
                 egui::Window::new(t("Project files", "Файлы проекта"))
@@ -697,7 +706,7 @@ impl ProjectEditor {
                                 ));
                             });
                         });
-                
+
                     });
             }
         }
