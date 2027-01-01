@@ -301,6 +301,7 @@ fn next_control(
             ToolboxControl::ComboBox => [2400, 500],
             ToolboxControl::CheckBox | ToolboxControl::OptionButton => [2200, 500],
             ToolboxControl::Image | ToolboxControl::TabStrip => [3200, 1800],
+            ToolboxControl::Frame | ToolboxControl::MultiPage => [3200, 2400],
             ToolboxControl::ScrollBar => [500, 2200],
             ToolboxControl::SpinButton => [500, 1000],
             _ => [1600, 500],
@@ -308,51 +309,125 @@ fn next_control(
     })
 }
 
-fn paint_container(painter: &egui::Painter, rect: egui::Rect, data: &ContainerPreview, factor: f32, depth: usize) {
+fn paint_container(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    data: &ContainerPreview,
+    factor: f32,
+    depth: usize,
+) {
     if depth >= 8 || !rect.is_positive() {
         return;
     }
     let p = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     p.rect_filled(rect, 2., Color32::from_rgb(225, 228, 233));
-    p.rect_stroke(rect, 2., egui::Stroke::new(1., Color32::GRAY), egui::StrokeKind::Inside);
+    p.rect_stroke(
+        rect,
+        2.,
+        egui::Stroke::new(1., Color32::GRAY),
+        egui::StrokeKind::Inside,
+    );
     let font = egui::FontId::proportional(11.);
     let mut origin = rect.min;
     let children = if data.page_labels.is_empty() {
         if let Some(caption) = &data.caption {
-            p.text(rect.left_top() + egui::vec2(4., 1.), egui::Align2::LEFT_TOP, caption, font.clone(), Color32::DARK_GRAY);
+            p.text(
+                rect.left_top() + egui::vec2(4., 1.),
+                egui::Align2::LEFT_TOP,
+                caption,
+                font.clone(),
+                Color32::DARK_GRAY,
+            );
         }
         &data.children
     } else {
         let mut x = rect.left();
         for (i, label) in data.page_labels.iter().enumerate() {
-            let width = p.layout_no_wrap(label.clone(), font.clone(), Color32::DARK_GRAY).size().x + 12.;
+            let width = p
+                .layout_no_wrap(label.clone(), font.clone(), Color32::DARK_GRAY)
+                .size()
+                .x
+                + 12.;
             let tab = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, 18.));
-            p.rect_filled(tab, 2., if i == 0 { Color32::WHITE } else { Color32::LIGHT_GRAY });
-            p.rect_stroke(tab, 2., egui::Stroke::new(1., Color32::GRAY), egui::StrokeKind::Inside);
-            p.text(tab.center(), egui::Align2::CENTER_CENTER, label, font.clone(), Color32::DARK_GRAY);
+            p.rect_filled(
+                tab,
+                2.,
+                if i == 0 {
+                    Color32::WHITE
+                } else {
+                    Color32::LIGHT_GRAY
+                },
+            );
+            p.rect_stroke(
+                tab,
+                2.,
+                egui::Stroke::new(1., Color32::GRAY),
+                egui::StrokeKind::Inside,
+            );
+            p.text(
+                tab.center(),
+                egui::Align2::CENTER_CENTER,
+                label,
+                font.clone(),
+                Color32::DARK_GRAY,
+            );
             x += width;
-            if x >= rect.right() { break; }
+            if x >= rect.right() {
+                break;
+            }
         }
         origin.y += 18.;
         // The first page is shown for design inspection, not as a simulated runtime selection.
-        data.children.first().and_then(|c| c.container.as_ref()).map_or(&data.children, |page| &page.children)
+        data.children
+            .first()
+            .and_then(|c| c.container.as_ref())
+            .map_or(&data.children, |page| &page.children)
     };
     for child in children {
-        let Some(pos) = child.control.position else { continue };
-        let Some(size) = child.control.size.or_else(|| child.container.as_ref().map(|v| v.size)) else { continue };
-        let cr = egui::Rect::from_min_size(origin + egui::vec2(pos[0] as f32, pos[1] as f32) * factor,
-            egui::vec2(size[0] as f32, size[1] as f32) * factor).intersect(rect);
-        if !cr.is_positive() { continue; }
+        let Some(pos) = child.control.position else {
+            continue;
+        };
+        let Some(size) = child
+            .control
+            .size
+            .or_else(|| child.container.as_ref().map(|v| v.size))
+        else {
+            continue;
+        };
+        let cr = egui::Rect::from_min_size(
+            origin + egui::vec2(pos[0] as f32, pos[1] as f32) * factor,
+            egui::vec2(size[0] as f32, size[1] as f32) * factor,
+        )
+        .intersect(rect);
+        if !cr.is_positive() {
+            continue;
+        }
         if let Some(container) = &child.container {
             paint_container(&p, cr, container, factor, depth + 1);
         } else {
             let q = p.with_clip_rect(cr.intersect(p.clip_rect()));
-            let label = child.control.caption.as_deref().or(child.control.value.as_deref()).unwrap_or("");
+            let label = child
+                .control
+                .caption
+                .as_deref()
+                .or(child.control.value.as_deref())
+                .unwrap_or("");
             if child.control.kind() != "Label" {
                 q.rect_filled(cr, 2., Color32::WHITE);
-                q.rect_stroke(cr, 2., egui::Stroke::new(1., Color32::GRAY), egui::StrokeKind::Inside);
+                q.rect_stroke(
+                    cr,
+                    2.,
+                    egui::Stroke::new(1., Color32::GRAY),
+                    egui::StrokeKind::Inside,
+                );
             }
-            q.text(cr.left_center() + egui::vec2(3., 0.), egui::Align2::LEFT_CENTER, label, font.clone(), Color32::DARK_GRAY);
+            q.text(
+                cr.left_center() + egui::vec2(3., 0.),
+                egui::Align2::LEFT_CENTER,
+                label,
+                font.clone(),
+                Color32::DARK_GRAY,
+            );
         }
     }
 }
@@ -1543,7 +1618,7 @@ impl Designer {
                 .id_salt("structure_toolbox")
                 .show(ui, |ui| {
                     if !s.structure_supported() {
-                        ui.label(t("Unavailable: requires a verified flat form with explicit IDs and tab order.", "Недоступно: нужна проверенная плоская форма с ID и порядком TabIndex."));
+                        ui.label(t("Unavailable: requires verified controls with explicit IDs and tab order.", "Недоступно: нужна проверенная форма с ID и порядком TabIndex."));
                         return;
                     }
                     ui.label(t("Edits accumulate in memory until Save all.","Изменения накапливаются в памяти до сохранения."));
@@ -1561,7 +1636,7 @@ impl Designer {
                     if self.placing {ui.label(t("Click the form body to place the control.","Щёлкните в рабочей области формы."));}
                     ui.label(t("Removal keeps VBA source unchanged. Review all project references and handlers before using the output.", "Удаление не меняет VBA-код. Проверьте ссылки и обработчики во всём проекте перед использованием."));
                     ui.checkbox(&mut self.confirm_remove,t("I have reviewed references","Я проверил ссылки"));
-                    if ui.add_enabled(allow && self.confirm_remove && self.selected.is_some(),egui::Button::new(t("Remove selected","Удалить выбранный"))).clicked() {
+                    if ui.add_enabled(allow && self.confirm_remove && self.selected.is_some_and(|i| m.controls.get(i).is_some_and(|c| !matches!(c.class_index, 14 | 57))),egui::Button::new(t("Remove selected","Удалить выбранный"))).clicked() {
                         if let Some(index)=self.selected { action=Some(StructureEdit::Remove{index}); }
                     }
                     if let Some(edit)=action {

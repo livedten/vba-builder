@@ -363,9 +363,23 @@ fn size_only_mask(class: u16) -> Option<u32> {
 // MS-OFORMS 2.2.9 and 2.4.14.1. Tab arrays store byte lengths in
 // the DataBlock and character lengths inside each ArrayString.
 const TABSTRIP_LAYOUT: &[(usize, usize)] = &[
-    (0, 4), (1, 4), (2, 4), (5, 4), (6, 1), (8, 4), (9, 4),
-    (11, 4), (12, 4), (15, 4), (17, 4), (18, 4), (20, 4),
-    (21, 4), (22, 4), (23, 4), (24, 2),
+    (0, 4),
+    (1, 4),
+    (2, 4),
+    (5, 4),
+    (6, 1),
+    (8, 4),
+    (9, 4),
+    (11, 4),
+    (12, 4),
+    (15, 4),
+    (17, 4),
+    (18, 4),
+    (20, 4),
+    (21, 4),
+    (22, 4),
+    (23, 4),
+    (24, 2),
 ];
 
 fn tab_strings(data: &mut Read<'_>, len: u32) -> Result<Vec<String>> {
@@ -581,6 +595,8 @@ fn parse_layout(f: &[u8], o: &[u8]) -> Result<ParsedLayout> {
         let mut size = None;
         if depth != 0 {
             c.detail_warning = Some("Nested control layout not supported".into());
+        } else if matches!(c.class_index, 7 | 14 | 57) && meta.flags & 0x10 == 0 && n == 0 {
+            c.detail_warning = Some("Embedded parent control storage".into());
         } else {
             match details(&mut c, bytes) {
                 Ok(offset) => size = Some(object_base + offset),
@@ -626,22 +642,39 @@ pub(crate) fn controls(f: &[u8], o: &[u8]) -> Result<Vec<Control>> {
 
 pub(crate) fn tab_labels(f: &[u8], o: &[u8]) -> Result<Vec<Option<Vec<String>>>> {
     let parsed = parse_layout(f, o)?;
-    Ok(parsed.controls.iter().zip(&parsed.records).map(|((c, _), r)| {
-        (c.class_index == 18)
-            .then(|| tabstrip(&o[r.object.clone()]).ok().map(|(_, _, labels)| labels))
-            .flatten()
-    }).collect())
+    Ok(parsed
+        .controls
+        .iter()
+        .zip(&parsed.records)
+        .map(|((c, _), r)| {
+            (c.class_index == 18)
+                .then(|| {
+                    tabstrip(&o[r.object.clone()])
+                        .ok()
+                        .map(|(_, _, labels)| labels)
+                })
+                .flatten()
+        })
+        .collect())
 }
 
 // Parent control metadata is kept separate from editable streamed controls.
 pub(crate) fn parent_sites(f: &[u8], o: &[u8]) -> Result<Vec<(usize, u32)>> {
     let parsed = parse_layout(f, o)?;
-    Ok(parsed.controls.iter().zip(&parsed.records).enumerate().filter_map(|(i, ((c, _), r))| {
-        (c.depth == 0 && matches!(c.class_index, 7 | 14 | 57)
-            && r.meta.flags & 0x10 == 0 && r.object.is_empty())
+    Ok(parsed
+        .controls
+        .iter()
+        .zip(&parsed.records)
+        .enumerate()
+        .filter_map(|(i, ((c, _), r))| {
+            (c.depth == 0
+                && matches!(c.class_index, 7 | 14 | 57)
+                && r.meta.flags & 0x10 == 0
+                && r.object.is_empty())
             .then(|| r.meta.id.filter(|id| *id != 0).map(|id| (i, id)))
             .flatten()
-    }).collect())
+        })
+        .collect())
 }
 
 /// Read the actual FormControl surface geometry and caption (MS-OFORMS 2.2.10).
@@ -652,16 +685,47 @@ pub(crate) fn form_surface(f: &[u8]) -> Result<([i32; 2], Option<String>)> {
     if mask & !0x0fff_bfce != 0 || !has(mask, 27) {
         return Err(Error::format("unsupported FormControl mask"));
     }
-    let v = fields(&mut r, mask, &[
-        (1, 4), (2, 4), (3, 4), (6, 4), (7, 1), (8, 1), (9, 1),
-        (13, 4), (15, 2), (16, 1), (17, 1), (18, 4), (19, 4),
-        (20, 2), (21, 2), (22, 4), (23, 1), (25, 1), (26, 4), (27, 4),
-    ])?;
-    let size = if has(mask, 10) { r.point()? } else { [4000, 3000] };
+    let v = fields(
+        &mut r,
+        mask,
+        &[
+            (1, 4),
+            (2, 4),
+            (3, 4),
+            (6, 4),
+            (7, 1),
+            (8, 1),
+            (9, 1),
+            (13, 4),
+            (15, 2),
+            (16, 1),
+            (17, 1),
+            (18, 4),
+            (19, 4),
+            (20, 2),
+            (21, 2),
+            (22, 4),
+            (23, 1),
+            (25, 1),
+            (26, 4),
+            (27, 4),
+        ],
+    )?;
+    let size = if has(mask, 10) {
+        r.point()?
+    } else {
+        [4000, 3000]
+    };
     for bit in [11, 12] {
-        if has(mask, bit) { r.point()?; }
+        if has(mask, bit) {
+            r.point()?;
+        }
     }
-    let caption = if has(mask, 19) { Some(r.string(v[19])?) } else { None };
+    let caption = if has(mask, 19) {
+        Some(r.string(v[19])?)
+    } else {
+        None
+    };
     r.done()?;
     if !valid_geometry([0, 0], size) {
         return Err(Error::format("invalid parent surface size"));
@@ -782,7 +846,7 @@ pub(crate) fn edit_streams(
     Ok((f_out, o_out))
 }
 
-/// Built-in, streamed root controls. No custom COM classes or containers.
+/// Built-in root controls. Parent types require separate CFB storage staging.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolboxControl {
     Label,
@@ -797,9 +861,11 @@ pub enum ToolboxControl {
     ScrollBar,
     SpinButton,
     TabStrip,
+    Frame,
+    MultiPage,
 }
 impl ToolboxControl {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::Label,
         Self::CommandButton,
         Self::TextBox,
@@ -812,6 +878,8 @@ impl ToolboxControl {
         Self::ScrollBar,
         Self::SpinButton,
         Self::TabStrip,
+        Self::Frame,
+        Self::MultiPage,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -827,8 +895,14 @@ impl ToolboxControl {
             Self::ScrollBar => "ScrollBar",
             Self::SpinButton => "SpinButton",
             Self::TabStrip => "TabStrip",
+            Self::Frame => "Frame",
+            Self::MultiPage => "MultiPage",
         }
     }
+    pub(crate) fn is_parent(self) -> bool {
+        matches!(self, Self::Frame | Self::MultiPage)
+    }
+
     fn has_caption(self) -> bool {
         matches!(
             self,
@@ -854,6 +928,8 @@ impl ToolboxControl {
             Self::ScrollBar => 47,
             Self::SpinButton => 16,
             Self::TabStrip => 18,
+            Self::Frame => 14,
+            Self::MultiPage => 57,
         }
     }
 }
@@ -888,7 +964,11 @@ fn add_point(out: &mut Vec<u8>, p: [i32; 2]) {
 fn tab_array(values: &[&str]) -> Vec<u8> {
     let mut out = Vec::new();
     for value in values {
-        let count = if value.is_empty() { 0 } else { 0x80000000u32 | value.len() as u32 };
+        let count = if value.is_empty() {
+            0
+        } else {
+            0x80000000u32 | value.len() as u32
+        };
         out.extend(count.to_le_bytes());
         out.extend(value.as_bytes());
         pad4(&mut out);
@@ -896,20 +976,44 @@ fn tab_array(values: &[&str]) -> Vec<u8> {
     out
 }
 
-fn new_tabstrip(size: [i32; 2]) -> Result<Vec<u8>> {
-    let names = tab_array(&["Tab1", "Tab2"]);
+fn new_tabstrip(size: [i32; 2], page_id: Option<u32>) -> Result<Vec<u8>> {
+    let labels = if page_id.is_some() {
+        tab_array(&["Page1", "Page2"])
+    } else {
+        tab_array(&["Tab1", "Tab2"])
+    };
+    let names = if let Some(id) = page_id {
+        tab_array(&[&format!("Page{}", id + 2), &format!("Page{}", id + 3)])
+    } else {
+        labels.clone()
+    };
     let empty = tab_array(&["", ""]);
-    let mask = (1u32 << 0) | (1 << 4) | (1 << 5) | (1 << 15)
-        | (1 << 17) | (1 << 19) | (1 << 20) | (1 << 21)
-        | (1 << 22) | (1 << 23);
+    let mask = (1u32 << 0)
+        | (1 << 4)
+        | (1 << 5)
+        | (1 << 15)
+        | (1 << 17)
+        | (1 << 19)
+        | (1 << 20)
+        | (1 << 21)
+        | (1 << 22)
+        | (1 << 23);
     let mut b = Vec::new();
     b.extend(mask.to_le_bytes());
-    for v in [0, names.len() as u32, empty.len() as u32,
-        names.len() as u32, 2, empty.len() as u32, 2, empty.len() as u32] {
+    for v in [
+        0,
+        labels.len() as u32,
+        empty.len() as u32,
+        names.len() as u32,
+        2,
+        empty.len() as u32,
+        2,
+        empty.len() as u32,
+    ] {
         b.extend(v.to_le_bytes());
     }
     add_point(&mut b, size);
-    for array in [&names, &empty, &names, &empty, &empty] {
+    for array in [&labels, &empty, &names, &empty, &empty] {
         b.extend(array);
     }
     let mut out = record_bytes(0x0200, &b)?;
@@ -922,7 +1026,10 @@ fn new_tabstrip(size: [i32; 2]) -> Result<Vec<u8>> {
 fn object_record(kind: ToolboxControl, name: &str, size: [i32; 2]) -> Result<Vec<u8>> {
     // MS-OFORMS 2.2.1/2.2.4/2.2.5/2.3.1: explicit Size, default TextProps.
     if kind == ToolboxControl::TabStrip {
-        return new_tabstrip(size);
+        return new_tabstrip(size, None);
+    }
+    if kind.is_parent() {
+        return Err(Error::format("parent control needs a separate storage"));
     }
     let mut b = Vec::new();
     if let Some(size_mask) = size_only_mask(kind.class()) {
@@ -1009,6 +1116,84 @@ fn site_bytes(
     add_point(&mut b, position);
     record_bytes(0, &b)
 }
+fn parent_site(class: u16, name: &str, id: u32, tab: i16, flags: u32, pos: [i32; 2]) -> Result<Vec<u8>> {
+    let mut b = Vec::new();
+    b.extend(0x1d5u32.to_le_bytes());
+    b.extend((0x80000000u32 | name.len() as u32).to_le_bytes());
+    b.extend(id.to_le_bytes());
+    b.extend(flags.to_le_bytes());
+    b.extend(tab.to_le_bytes());
+    b.extend(class.to_le_bytes());
+    b.extend(name.as_bytes());
+    pad4(&mut b);
+    add_point(&mut b, pos);
+    record_bytes(0, &b)
+}
+
+/// The next ID is also the identifier of the new child CFB storage.
+pub(crate) fn next_parent_id(f: &[u8], o: &[u8]) -> Result<u32> {
+    let parsed = validated_structure(f, o)?;
+    let offset = parsed.max_id_offset.unwrap();
+    u32::from_le_bytes(f[offset..offset+4].try_into().unwrap()).checked_add(1)
+        .filter(|&id| id <= i32::MAX as u32 - 3)
+        .ok_or_else(|| Error::format("parent control ID exhausted"))
+}
+
+pub(crate) fn parent_form_stream(size: [i32; 2], caption: Option<&str>, max_id: u32, sites: &[Vec<u8>]) -> Result<Vec<u8>> {
+    if !valid_geometry([0, 0], size) || caption.is_some_and(|s| !s.is_ascii() || s.len() > 31) {
+        return Err(Error::format("invalid parent form size or caption"));
+    }
+    let mut b = Vec::new();
+    let mask = 0x08000c48u32 | if caption.is_some() { 1 << 19 } else { 0 };
+    b.extend(mask.to_le_bytes());
+    b.extend(max_id.to_le_bytes());
+    b.extend(0x8004u32.to_le_bytes());
+    if let Some(caption) = caption {
+        b.extend((0x80000000u32 | caption.len() as u32).to_le_bytes());
+    }
+    b.extend(32000u32.to_le_bytes());
+    add_point(&mut b, size);
+    add_point(&mut b, size);
+    if let Some(caption) = caption {
+        b.extend(caption.as_bytes());
+        pad4(&mut b);
+    }
+    let mut f = record_bytes(0x0400, &b)?;
+    let mut records = depth_array(sites.len());
+    for site in sites { records.extend(site); }
+    f.extend((sites.len() as u32).to_le_bytes());
+    f.extend((records.len() as u32).to_le_bytes());
+    f.extend(records);
+    Ok(f)
+}
+
+pub(crate) fn multipage_streams(id: u32, size: [i32; 2]) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+    let o = new_tabstrip(size, Some(id))?;
+    let mut tab = Vec::new();
+    tab.extend(0x1e4u32.to_le_bytes()); // unnamed internal TabStrip, default site flags
+    tab.extend((id + 1).to_le_bytes());
+    tab.extend((o.len() as u32).to_le_bytes());
+    tab.extend(0u16.to_le_bytes());
+    tab.extend(18u16.to_le_bytes());
+    add_point(&mut tab, [0, 0]);
+    let sites = [
+        record_bytes(0, &tab)?,
+        parent_site(7, &format!("Page{}", id + 2), id + 2, 1, 0x40023, [0, 0])?,
+        parent_site(7, &format!("Page{}", id + 3), id + 3, 2, 0x40021, [0, 0])?,
+    ];
+    let f = parent_form_stream(size, None, id+3, &sites)?;
+    let mut x = Vec::new();
+    for _ in 0..3 {
+        x.extend(record_bytes(0x0200, &0u32.to_le_bytes())?);
+    }
+    let mut props = Vec::new();
+    for value in [6u32, 2, id+1] { props.extend(value.to_le_bytes()); }
+    x.extend(record_bytes(0x0200, &props)?);
+    x.extend((id+2).to_le_bytes());
+    x.extend((id+3).to_le_bytes());
+    Ok((f, o, x))
+}
+
 fn depth_array(count: usize) -> Vec<u8> {
     let mut b = Vec::new();
     let mut left = count;
@@ -1060,16 +1245,19 @@ fn validated_structure(f: &[u8], o: &[u8]) -> Result<ParsedLayout> {
     let mut names = std::collections::BTreeSet::new();
     let mut tabs = std::collections::BTreeSet::new();
     for ((c, _), r) in parsed.controls.iter().zip(&parsed.records) {
-        if !editable(c)
-            || !matches!(c.class_index, 12 | 16..=18 | 21 | 23..=28 | 47)
-            || r.meta.flags & 0x10 == 0
+        let parent = matches!(c.class_index, 14 | 57)
+            && c.depth == 0 && c.position.is_some() && r.meta.flags == 0x40023
+            && r.object.is_empty();
+        let streamed = editable(c) && matches!(c.class_index, 12 | 16..=18 | 21 | 23..=28 | 47)
+            && r.meta.flags & 0x10 != 0;
+        if !(parent || streamed)
             || r.meta.group != 0
             || !c.name.is_ascii()
             || !crate::vbeform::identifier(&c.name)
             || !names.insert(c.name.to_ascii_lowercase())
         {
             return Err(Error::format(
-                "structural edits require known, ungrouped, streamed root controls",
+                "structural edits require known, ungrouped root controls",
             ));
         }
         let id = r
@@ -1145,19 +1333,27 @@ pub(crate) fn edit_structure(
                 .checked_add(1)
                 .filter(|n| *n <= i32::MAX as u32)
                 .ok_or_else(|| Error::format("control ID exhausted"))?;
-            prefix[max_offset..max_offset + 4].copy_from_slice(&id.to_le_bytes());
-            let object = object_record(*kind, name, *size)?;
-            let site = site_bytes(*kind, name, id, count as i16, object.len(), *position)?;
+            let high_id = id.checked_add(if *kind == ToolboxControl::MultiPage { 3 } else { 0 })
+                .filter(|&n| n <= i32::MAX as u32)
+                .ok_or_else(|| Error::format("control ID exhausted"))?;
+            prefix[max_offset..max_offset + 4].copy_from_slice(&high_id.to_le_bytes());
+            let (site, object) = if kind.is_parent() {
+                (parent_site(kind.class(), name, id, count as i16, 0x40023, *position)?, Vec::new())
+            } else {
+                let object = object_record(*kind, name, *size)?;
+                let site = site_bytes(*kind, name, id, count as i16, object.len(), *position)?;
+                (site, object)
+            };
             appended = Some((site, object));
             expected.push(Control {
                 name: name.clone(),
                 class_index: kind.class(),
                 depth: 0,
                 position: Some(*position),
-                size: Some(*size),
+                size: (!kind.is_parent()).then_some(*size),
                 caption: kind.has_caption().then(|| name.clone()),
                 value: None,
-                detail_warning: None,
+                detail_warning: kind.is_parent().then(|| "Embedded parent control storage".into()),
             });
             count += 1;
         }
@@ -1166,6 +1362,9 @@ pub(crate) fn edit_structure(
                 .records
                 .get(*index)
                 .ok_or_else(|| Error::format("unknown control index"))?;
+            if matches!(expected[*index].class_index, 14 | 57) {
+                return Err(Error::format("container deletion requires a verified subtree removal"));
+            }
             removed = Some((*index, r.meta.tab.unwrap()));
             expected.remove(*index);
             count -= 1;
@@ -2112,11 +2311,14 @@ mod tests {
 
     #[test]
     fn tabstrip_has_two_real_tabs_and_rejects_bad_flags() {
-        let mut object = new_tabstrip([2400, 1600]).unwrap();
+        let mut object = new_tabstrip([2400, 1600], None).unwrap();
         let (offset, size, tabs) = tabstrip(&object).unwrap();
         assert_eq!(size, [2400, 1600]);
         assert_eq!(tabs, ["Tab1", "Tab2"]);
-        assert_eq!(u32::from_le_bytes(object[offset..offset+4].try_into().unwrap()), 2400);
+        assert_eq!(
+            u32::from_le_bytes(object[offset..offset + 4].try_into().unwrap()),
+            2400
+        );
         let last = object.len() - 1;
         object[last] = 0xff;
         assert!(tabstrip(&object).is_err());
@@ -2129,7 +2331,7 @@ mod tests {
         let before = parse_layout(&f, &o).unwrap();
         let original_site = f[before.records[0].site.clone()].to_vec();
         let original_object = o.clone();
-        for kind in ToolboxControl::ALL {
+        for kind in ToolboxControl::ALL.into_iter().filter(|kind| !kind.is_parent()) {
             let name = format!("{}1", kind.name());
             let (nf, no, expected) = edit_structure(
                 &f,
@@ -2151,7 +2353,10 @@ mod tests {
             if size_only_mask(kind.class()).is_some() {
                 assert_eq!(last.object.len(), 16);
             } else if kind == ToolboxControl::TabStrip {
-                assert_eq!(tabstrip(&no[last.object.clone()]).unwrap().2, ["Tab1", "Tab2"]);
+                assert_eq!(
+                    tabstrip(&no[last.object.clone()]).unwrap().2,
+                    ["Tab1", "Tab2"]
+                );
             } else {
                 assert_eq!(
                     &no[last.object.end - 8..last.object.end],
@@ -2162,7 +2367,7 @@ mod tests {
             o = no;
         }
         let p = parse_layout(&f, &o).unwrap();
-        let added = ToolboxControl::ALL.len();
+        let added = ToolboxControl::ALL.into_iter().filter(|kind| !kind.is_parent()).count();
         let last_id = 9 + added as u32;
         assert_eq!(p.records.len(), 1 + added);
         assert_eq!(p.records.last().unwrap().meta.id, Some(last_id));

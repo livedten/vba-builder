@@ -2487,12 +2487,9 @@ fn toolbox_new_morph_controls_survive_frm_frx_reopen() {
     }
     let out = temp.0.join("toolbox");
     form.write_new(&out).unwrap();
-    let reopened = LayoutSession::from_pair(
-        &out.join("UserForm1.frm"),
-        &out.join("UserForm1.frx"),
-        1251,
-    )
-    .unwrap();
+    let reopened =
+        LayoutSession::from_pair(&out.join("UserForm1.frm"), &out.join("UserForm1.frx"), 1251)
+            .unwrap();
     assert_eq!(reopened.preview(), form.preview());
     assert_eq!(reopened.code_body().unwrap(), original_code);
     assert_eq!(reopened.preview().controls.len(), 3);
@@ -2551,12 +2548,9 @@ fn toolbox_size_only_controls_survive_frm_frx_reopen_and_geometry() {
     assert_eq!(form.preview().controls[0].size, Some([600, 1500]));
     let out = temp.0.join("toolbox");
     changed.write_new(&out).unwrap();
-    let reopened = LayoutSession::from_pair(
-        &out.join("UserForm1.frm"),
-        &out.join("UserForm1.frx"),
-        1251,
-    )
-    .unwrap();
+    let reopened =
+        LayoutSession::from_pair(&out.join("UserForm1.frm"), &out.join("UserForm1.frx"), 1251)
+            .unwrap();
     assert_eq!(reopened.preview(), changed.preview());
     assert_eq!(reopened.code_body().unwrap(), form.code_body().unwrap());
     assert_eq!(reopened.preview().controls.len(), 3);
@@ -2592,15 +2586,48 @@ fn toolbox_tabstrip_reopens_with_real_tab_labels() {
         .unwrap();
     let out = temp.0.join("tabs");
     changed.write_new(&out).unwrap();
-    let reopened = LayoutSession::from_pair(
-        &out.join("UserForm1.frm"),
-        &out.join("UserForm1.frx"),
-        1251,
-    )
-    .unwrap();
+    let reopened =
+        LayoutSession::from_pair(&out.join("UserForm1.frm"), &out.join("UserForm1.frx"), 1251)
+            .unwrap();
     assert_eq!(reopened.preview(), changed.preview());
     assert_eq!(reopened.tab_labels(0).unwrap(), ["Tab1", "Tab2"]);
     assert_eq!(reopened.code_body().unwrap(), form.code_body().unwrap());
+}
+
+#[test]
+fn toolbox_frame_and_multipage_persist_empty_container_resources() {
+    use vba_core::{
+        form_preview::{StructureEdit, ToolboxControl},
+        vbeform::LayoutSession,
+    };
+    let temp = Temp::new();
+    let form = LayoutSession::blank("UserForm1", "Containers", [6000, 4000], false, 1251).unwrap();
+    let mut session = form;
+    for (kind, name) in [
+        (ToolboxControl::Frame, "Frame1"),
+        (ToolboxControl::MultiPage, "MultiPage1"),
+        (ToolboxControl::Label, "Label1"),
+    ] {
+        session = session.stage_structure(&StructureEdit::Add {
+            kind, name: name.into(), position: [200, 200], size: [3200, 2400],
+        }).unwrap();
+        assert!(session.structure_supported());
+    }
+    let frame = session.container(0).unwrap();
+    assert_eq!(frame.caption.as_deref(), Some("Frame1"));
+    assert_eq!(frame.size, [3200, 2400]);
+    assert!(frame.children.is_empty());
+    let pages = session.container(1).unwrap();
+    assert_eq!(pages.page_labels, ["Page1", "Page2"]);
+    assert_eq!(pages.children.len(), 2);
+    assert!(pages.children.iter().all(|p| p.container.as_ref().unwrap().children.is_empty()));
+    assert!(session.stage_structure(&StructureEdit::Remove { index: 0 }).is_err());
+    let out = temp.0.join("containers");
+    session.write_new(&out).unwrap();
+    let reopened = LayoutSession::from_pair(&out.join("UserForm1.frm"), &out.join("UserForm1.frx"), 1251).unwrap();
+    assert_eq!(reopened.preview(), session.preview());
+    assert_eq!(reopened.container(1).unwrap().page_labels, pages.page_labels);
+    assert!(reopened.structure_supported());
 }
 
 #[test]
@@ -3017,6 +3044,20 @@ fn workspace_form_sessions_stage_multiple_forms_and_code_atomically() {
         .unwrap()
         .stage_text(0, TextProperty::Caption, "Пуск")
         .unwrap()
+        .stage_structure(&StructureEdit::Add {
+            kind: ToolboxControl::Frame,
+            name: "Frame1".into(),
+            position: [200, 200],
+            size: [3200, 2400],
+        })
+        .unwrap()
+        .stage_structure(&StructureEdit::Add {
+            kind: ToolboxControl::MultiPage,
+            name: "MultiPage1".into(),
+            position: [200, 200],
+            size: [3200, 2400],
+        })
+        .unwrap()
         .stage_code(draft)
         .unwrap();
     let other = BTreeMap::from([(
@@ -3047,6 +3088,7 @@ fn workspace_form_sessions_stage_multiple_forms_and_code_atomically() {
         staged.edit_form(first, None).unwrap().preview(),
         form.preview()
     );
+    assert_eq!(staged.edit_form(first, None).unwrap().container(2).unwrap().page_labels, ["Page1", "Page2"]);
     assert_eq!(staged.components()[first].body, draft);
     assert!(staged.components()[module].body.contains("' updated"));
     let second_form = staged

@@ -632,7 +632,7 @@ impl Workspace {
         }
         let mut replacements = self.replacements(other_drafts)?;
         let mut container = cfb::CompoundFile::open(Cursor::new(self.original.as_slice()))?;
-        let (code, resource_edits) =
+        let (code, resource_edits, additions) =
             vbeform::prepare_session_replacement(&mut container, &self.project, index, session)?;
         drop(container);
         // Keep module-level attributes and enforce the same workspace code limits.
@@ -649,12 +649,13 @@ impl Workspace {
         if component.body != body {
             replacements.insert(index, code);
         }
-        let (bytes, _) = if resource_edits.is_empty() {
+        let (bytes, _) = if resource_edits.is_empty() && additions.is_empty() {
             rebuild::serialize_source_bytes(self.original.clone(), |_| Ok(replacements))?
         } else {
             rebuild::serialize_bytes(self.original.clone(), |_| Ok(replacements))?
         };
         let bytes = vbeform::apply_resource_edits(bytes, &resource_edits)?;
+        let bytes = vbeform::apply_container_additions(bytes, &additions)?;
         let next = Self::from_bytes(bytes, true)?;
         let verified = next.edit_form(index, None)?;
         if verified.preview() != session.preview() || verified.code_body()? != body {
@@ -794,3 +795,4 @@ impl Workspace {
         Ok(report)
     }
 }
+

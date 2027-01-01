@@ -3,11 +3,11 @@
 ## Unreleased
 
 - Shared DPI-scaled outline icons for the Focus IDE activity rail, toolbar, project components, editor tabs and Problems/Output.
-- Compact UserForm Toolbox with Pointer and all 15 pictured control icons. Insertion supports twelve built-in flat-form control types; other controls are disabled with explanatory tooltips. RefEdit is Excel-specific. Escape cancels placement.
+- Compact UserForm Toolbox with Pointer and all 15 pictured control icons. Insertion supports fourteen built-in root control types, including experimental empty Frame/MultiPage containers. Unsupported controls are disabled with explanatory tooltips. RefEdit is Excel-specific. Escape cancels placement.
 - Added ListBox, OptionButton and ToggleButton insertion with documented MorphData DisplayStyle, size and default flags; caption editing for OptionButton/ToggleButton; full FRM/FRX reopen regression test. Improved approximate checkbox/radio/toggle/list previews and replaced ComboBox glyph with a vector chevron.
 - Added default Image, SpinButton and ScrollBar insertion and geometry edits, without picture/value or appearance editing. Reject non-default non-text object layouts; add exact-record and FRM/FRX reopen tests.
 - Added TabStrip insertion with two persisted tabs, actual tab-label preview, and FRM/FRX reopen tests. Corrected DisplayedSize/LogicalSize mask for newly generated UserForms.
-- Added bounded read-only native Frame/MultiPage surface and child preview (verified CFB storage IDs and CLSIDs; page order from x stream). Container topology writes remain unsupported.
+- Added bounded read-only native Frame/MultiPage surface and child preview (verified CFB storage IDs and CLSIDs; page order from x stream). Added constrained insertion of empty Frame and two-page MultiPage subtrees, with exact entry/CLSID/stream verification and staged project save. Existing nested controls, parent deletion and editing within pages remain read-only.
 - Added synthetic icon rendering and toolbox coverage tests; native visual and host verification pending.
 
 ## 0.9.27-alpha.1 (test prerelease)
