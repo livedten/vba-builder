@@ -784,8 +784,10 @@ impl ProjectEditor {
                     }
                 });
             }
+            if action.is_some() { self.output_panel = true; }
             let mut history_action = None;
             let designing = self.designer.is_some();
+            let workspace_height = (ui.ctx().screen_rect().height() - if self.output_panel || self.problems_panel { 320. } else { 230. }).max(180.);
             if !designing && !ui.ctx().wants_keyboard_input() {
                 if ui.input(|input| input.key_pressed(egui::Key::Z) && input.modifiers.command && !input.modifiers.shift) && !self.undo.is_empty() {
                     history_action = Some(false);
@@ -971,7 +973,7 @@ impl ProjectEditor {
             ui.horizontal_top(|ui| {
                 let wide_ai = !designing && self.ai_sidebar && ui.available_width() >= 1000.;
                 let ai_width = if wide_ai { 300. } else { 0. };
-                let inspector = !designing && self.properties_open && !wide_ai;
+                let inspector = !designing && self.properties_open && !wide_ai && ui.available_width() >= 700.;
                 let inspector_width = if inspector { 210. } else { 0. };
                 ui.vertical(|ui| {
                     ui.set_width(32.);
@@ -1035,7 +1037,7 @@ impl ProjectEditor {
                     let mut design = None;
                     egui::ScrollArea::vertical()
                         .id_salt("workspace_tree")
-                        .max_height((ui.ctx().screen_rect().height() - 230.).max(240.))
+                        .max_height(workspace_height)
                         .show(ui, |ui| {
                             for (kind, label) in [
                                 (Kind::Standard, t("Modules", "Модули")),
@@ -1067,7 +1069,7 @@ impl ProjectEditor {
                                                 label.push_str(" *");
                                             }
                                             if !c.editable {
-                                                label.push_str(" 🔒");
+                                                label.push_str(t(" [RO]", " [ЧТ]"));
                                             }
                                             if !self.query.is_empty() {
                                                 label.push_str(&format!(" ({count})"));
@@ -1135,7 +1137,7 @@ impl ProjectEditor {
                 ui.separator();
                 }
                 if !self.explorer_hidden {
-                    let handle = ui.allocate_response(egui::vec2(6., (ui.ctx().screen_rect().height() - 230.).max(240.)), egui::Sense::drag());
+                    let handle = ui.allocate_response(egui::vec2(6., workspace_height), egui::Sense::drag());
                     if handle.dragged() {
                         self.explorer_width = (self.explorer_width + ui.input(|input| input.pointer.delta().x)).clamp(150., 500.);
                     }
@@ -1326,7 +1328,7 @@ impl ProjectEditor {
                         let mut cursor = None;
                         egui::ScrollArea::both()
                             .id_salt(("workspace_code", self.generation, i))
-                            .max_height((ui.ctx().screen_rect().height() - 230.).max(240.))
+                            .max_height(workspace_height)
                             .show(ui, |ui| {
                                 ui.horizontal_top(|ui| {
                                     let lines = body.bytes().filter(|b| *b == b'\n').count() + 1;
@@ -1334,7 +1336,7 @@ impl ProjectEditor {
                                     ui.label(RichText::new(numbers).font(FontId::monospace(13.)).weak());
                                     let output = egui::TextEdit::multiline(&mut body)
                                         .id(id).interactive(c.editable).code_editor()
-                                        .font(FontId::monospace(13.)).desired_width(ui.available_width().max(200.)).desired_rows(12)
+                                        .font(FontId::monospace(13.)).desired_width(ui.available_width().max(200.)).desired_rows(((workspace_height - 90.) / 17.).max(8.) as usize)
                                         .layouter(&mut layouter).show(ui);
                                     if let Some(span) = &jump {
                                         let pos = output.galley.pos_from_cursor(&output.galley.from_ccursor(egui::text::CCursor::new(span.start)));
@@ -1387,7 +1389,10 @@ impl ProjectEditor {
                     ui.separator();
                     ui.vertical(|ui| {
                         ui.set_width(inspector_width);
+                        ui.horizontal(|ui| {
                         ui.strong(t("Properties", "Свойства"));
+                        if ui.small_button("×").clicked() { self.properties_open = false; }
+                    });
                         if let Some(i) = self.selected {
                             let c = &work.components()[i];
 
