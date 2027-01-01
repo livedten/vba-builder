@@ -788,6 +788,24 @@ impl Designer {
         let scale = self.zoom.min(2000. / width).min(2000. / height);
         let before_canvas = snapshot(m);
         let mut record_drag = false;
+        ui.horizontal_top(|ui| {
+            if self.session.as_ref().is_some_and(|session| session.structure_supported()) {
+                ui.vertical(|ui| {
+                    ui.set_width(105.);
+                    ui.strong("Toolbox");
+                    ui.add_enabled_ui(can_edit && !saving, |ui| {
+                        for kind in ToolboxControl::ALL {
+                            if ui.selectable_label(self.toolbox_kind == kind, kind.name()).clicked() {
+                                self.toolbox_kind = kind;
+                            }
+                        }
+                        if ui.selectable_label(self.placing, t("Place", "Разместить")).clicked() {
+                            self.placing = !self.placing;
+                        }
+                    });
+                });
+                ui.separator();
+            }
         egui::ScrollArea::both()
             .id_salt("form_canvas")
             .max_height(canvas_height(ui.ctx().screen_rect().height()))
@@ -1013,6 +1031,7 @@ impl Designer {
                     }
                 }
             });
+        });
         if record_drag {
             self.history.record(before_canvas);
         }
