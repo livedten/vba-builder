@@ -1114,7 +1114,11 @@ fn load_container(
             });
         }
     }
-    let tab_order = if class == 57 { Vec::new() } else { fp::tab_order(&f, &o).unwrap_or_default() };
+    let tab_order = if class == 57 {
+        Vec::new()
+    } else {
+        fp::tab_order(&f, &o).unwrap_or_default()
+    };
     Ok(ContainerPreview {
         size,
         caption,
@@ -1513,7 +1517,11 @@ impl LayoutSession {
             Vec::new()
         };
         let tab_labels = crate::form_preview::tab_labels(&f, &o)?;
-        let tab_order = if structural { crate::form_preview::tab_order(&f, &o)? } else { Vec::new() };
+        let tab_order = if structural {
+            crate::form_preview::tab_order(&f, &o)?
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             frm,
             frx,
@@ -1600,7 +1608,11 @@ impl LayoutSession {
         if !self.structural {
             return Err(Error::format("tab order unavailable for this form"));
         }
-        let (_, mut c) = pair(&decode(&self.frm, self.code_page)?, &self.frx, &self.filename)?;
+        let (_, mut c) = pair(
+            &decode(&self.frm, self.code_page)?,
+            &self.frx,
+            &self.filename,
+        )?;
         let f = read_stream(&mut c, Path::new("/f"))?;
         let o = read_stream(&mut c, Path::new("/o"))?;
         drop(c);
@@ -1758,7 +1770,10 @@ impl LayoutSession {
                         "control name occurs in form code or equals form name",
                     ));
                 }
-                let adding = matches!(edit, StructureEdit::Add { .. } | StructureEdit::Duplicate { .. });
+                let adding = matches!(
+                    edit,
+                    StructureEdit::Add { .. } | StructureEdit::Duplicate { .. }
+                );
                 if adding {
                     let high = fp::max_control_id(&f, &o)?;
                     fp::set_max_control_id(&mut lf, &lo, high)?;

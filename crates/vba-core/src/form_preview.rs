@@ -1375,7 +1375,9 @@ pub(crate) fn edit_tab_order(f: &[u8], o: &[u8], order: &[usize]) -> Result<Vec<
     let mut used = vec![false; order.len()];
     let mut nf = f.to_vec();
     for (tab, &index) in order.iter().enumerate() {
-        let seen = used.get_mut(index).ok_or_else(|| Error::format("unknown tab order index"))?;
+        let seen = used
+            .get_mut(index)
+            .ok_or_else(|| Error::format("unknown tab order index"))?;
         if *seen {
             return Err(Error::format("duplicate tab order index"));
         }
@@ -1490,13 +1492,22 @@ pub(crate) fn edit_structure(
             });
             count += 1;
         }
-        StructureEdit::Duplicate { index, name, position } => {
-            let r = parsed.records.get(*index)
+        StructureEdit::Duplicate {
+            index,
+            name,
+            position,
+        } => {
+            let r = parsed
+                .records
+                .get(*index)
                 .ok_or_else(|| Error::format("unknown duplicate source"))?;
             let old = &expected[*index];
-            let kind = ToolboxControl::ALL.into_iter()
+            let kind = ToolboxControl::ALL
+                .into_iter()
                 .find(|kind| !kind.is_parent() && kind.class() == old.class_index)
-                .ok_or_else(|| Error::format("only supported streamed leaf controls can be duplicated"))?;
+                .ok_or_else(|| {
+                    Error::format("only supported streamed leaf controls can be duplicated")
+                })?;
             if !editable(old)
                 || count >= MAX_SITES
                 || !name.is_ascii()
@@ -1512,12 +1523,21 @@ pub(crate) fn edit_structure(
             let object = &o[r.object.clone()];
             // Never drop opaque Site properties such as bindings, tags or grouping.
             // Only a byte-identical canonical generated site is eligible.
-            let original_site = site_bytes(kind, &old.name, r.meta.id.unwrap(),
-                r.meta.tab.unwrap(), object.len(), old.position.unwrap())?;
+            let original_site = site_bytes(
+                kind,
+                &old.name,
+                r.meta.id.unwrap(),
+                r.meta.tab.unwrap(),
+                object.len(),
+                old.position.unwrap(),
+            )?;
             if f[r.site.clone()] != original_site {
-                return Err(Error::format("duplicate requires a canonical streamed site"));
+                return Err(Error::format(
+                    "duplicate requires a canonical streamed site",
+                ));
             }
-            let id = max_id.checked_add(1)
+            let id = max_id
+                .checked_add(1)
                 .filter(|&n| n <= i32::MAX as u32)
                 .ok_or_else(|| Error::format("control ID exhausted"))?;
             prefix[max_offset..max_offset + 4].copy_from_slice(&id.to_le_bytes());
@@ -2575,10 +2595,22 @@ mod tests {
     fn reorder_tabs_changes_only_tab_fields_and_validates_permutation() {
         let mut f = blank_form_stream([6000, 4000]).unwrap();
         let mut o = Vec::new();
-        for (kind, name) in [(ToolboxControl::Label, "Label1"), (ToolboxControl::Image, "Image1"), (ToolboxControl::TextBox, "TextBox1")] {
-            (f, o, _) = edit_structure(&f, &o, &StructureEdit::Add {
-                kind, name: name.into(), position: [100, 200], size: [800, 500],
-            }).unwrap();
+        for (kind, name) in [
+            (ToolboxControl::Label, "Label1"),
+            (ToolboxControl::Image, "Image1"),
+            (ToolboxControl::TextBox, "TextBox1"),
+        ] {
+            (f, o, _) = edit_structure(
+                &f,
+                &o,
+                &StructureEdit::Add {
+                    kind,
+                    name: name.into(),
+                    position: [100, 200],
+                    size: [800, 500],
+                },
+            )
+            .unwrap();
         }
         assert_eq!(tab_order(&f, &o).unwrap(), [0, 1, 2]);
         let reordered = edit_tab_order(&f, &o, &[2, 0, 1]).unwrap();
@@ -2597,14 +2629,22 @@ mod tests {
 
     #[test]
     fn duplicate_copies_object_bytes_and_rejects_noncanonical_sites() {
-        for kind in ToolboxControl::ALL.into_iter().filter(|kind| !kind.is_parent()) {
+        for kind in ToolboxControl::ALL
+            .into_iter()
+            .filter(|kind| !kind.is_parent())
+        {
             let f = blank_form_stream([6000, 4000]).unwrap();
-            let (f, o, _) = edit_structure(&f, &[], &StructureEdit::Add {
-                kind,
-                name: format!("{}1", kind.name()),
-                position: [100, 200],
-                size: [800, 500],
-            }).unwrap();
+            let (f, o, _) = edit_structure(
+                &f,
+                &[],
+                &StructureEdit::Add {
+                    kind,
+                    name: format!("{}1", kind.name()),
+                    position: [100, 200],
+                    size: [800, 500],
+                },
+            )
+            .unwrap();
             let edit = StructureEdit::Duplicate {
                 index: 0,
                 name: format!("{}2", kind.name()),
@@ -2623,20 +2663,34 @@ mod tests {
             assert!(edit_structure(&nf, &no, &edit).is_err());
         }
         let f = blank_form_stream([6000, 4000]).unwrap();
-        let (mut f, o, _) = edit_structure(&f, &[], &StructureEdit::Add {
-            kind: ToolboxControl::Label,
-            name: "Label1".into(),
-            position: [100, 200],
-            size: [800, 500],
-        }).unwrap();
+        let (mut f, o, _) = edit_structure(
+            &f,
+            &[],
+            &StructureEdit::Add {
+                kind: ToolboxControl::Label,
+                name: "Label1".into(),
+                position: [100, 200],
+                size: [800, 500],
+            },
+        )
+        .unwrap();
         let site = validated_structure(&f, &o).unwrap().records[0].site.start;
         // The canonical Label site flags are 0x12; preserve a noncanonical site
         // rather than silently dropping a runtime flag while cloning.
         f[site + 16..site + 20].copy_from_slice(&0x13u32.to_le_bytes());
         assert!(structure_supported(&f, &o));
-        assert!(edit_structure(&f, &o, &StructureEdit::Duplicate {
-            index: 0, name: "Label2".into(), position: [0, 0],
-        }).is_err());
+        assert!(
+            edit_structure(
+                &f,
+                &o,
+                &StructureEdit::Duplicate {
+                    index: 0,
+                    name: "Label2".into(),
+                    position: [0, 0],
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -191,7 +191,10 @@ impl DragGesture {
         }
     }
     fn resizing(index: usize, size: [i32; 2]) -> Self {
-        Self { resize: true, ..Self::new(index, size) }
+        Self {
+            resize: true,
+            ..Self::new(index, size)
+        }
     }
     fn advance(&mut self, delta: [f64; 2], grid: Option<i32>) -> [i32; 2] {
         for (sum, d) in self.delta.iter_mut().zip(delta) {
@@ -204,7 +207,11 @@ impl DragGesture {
             } else {
                 n.round() as i32
             };
-            if self.resize { value.clamp(1, 1_000_000) } else { value }
+            if self.resize {
+                value.clamp(1, 1_000_000)
+            } else {
+                value
+            }
         })
     }
 
@@ -216,7 +223,11 @@ impl DragGesture {
         size: [i32; 2],
     ) -> Option<([i32; 2], [i32; 2])> {
         let next = self.advance([f64::from(delta.x), f64::from(delta.y)], grid);
-        let (position, size) = if self.resize { (position, next) } else { (next, size) };
+        let (position, size) = if self.resize {
+            (position, next)
+        } else {
+            (next, size)
+        };
         valid_geometry(position, size).then_some((position, size))
     }
 }
@@ -355,11 +366,17 @@ fn tab_order_panel<'a>(
     allow: bool,
 ) -> Option<Vec<usize>> {
     let mut next = None;
-    if order.is_empty() { return None; }
-    egui::CollapsingHeader::new(lang.text("Tab order", "Порядок TabIndex"))
-        .show(ui, |ui| {
-            ui.label(lang.text("Stored order; TabStop is unchanged.", "Порядок элементов; TabStop не меняется."));
-            egui::ScrollArea::vertical().max_height(180.).show(ui, |ui| {
+    if order.is_empty() {
+        return None;
+    }
+    egui::CollapsingHeader::new(lang.text("Tab order", "Порядок TabIndex")).show(ui, |ui| {
+        ui.label(lang.text(
+            "Stored order; TabStop is unchanged.",
+            "Порядок элементов; TabStop не меняется.",
+        ));
+        egui::ScrollArea::vertical()
+            .max_height(180.)
+            .show(ui, |ui| {
                 for (rank, &index) in order.iter().enumerate() {
                     ui.horizontal(|ui| {
                         ui.label(format!("{rank}. {}", name(index)));
@@ -367,7 +384,10 @@ fn tab_order_panel<'a>(
                             (rank > 0, "↑", rank.saturating_sub(1)),
                             (rank + 1 < order.len(), "↓", rank + 1),
                         ] {
-                            if ui.add_enabled(allow && enabled, egui::Button::new(button)).clicked() {
+                            if ui
+                                .add_enabled(allow && enabled, egui::Button::new(button))
+                                .clicked()
+                            {
                                 let mut updated = order.to_vec();
                                 updated.swap(rank, target);
                                 next = Some(updated);
@@ -376,7 +396,7 @@ fn tab_order_panel<'a>(
                     });
                 }
             });
-        });
+    });
     next
 }
 
@@ -388,17 +408,25 @@ fn duplicate_control(
     if !editable(control) {
         return None;
     }
-    let kind = ToolboxControl::ALL.into_iter().find(|k| k.name() == control.kind())?;
+    let kind = ToolboxControl::ALL
+        .into_iter()
+        .find(|k| k.name() == control.kind())?;
     let pos = control.position?;
     let size = control.size?;
     let position = pos.map(|n| n.saturating_add(200).min(1_000_000));
     if !valid_geometry(position, size) {
         return None;
     }
-    let StructureEdit::Add { name, .. } = next_control(session.preview(), Some(session), kind, position)? else {
+    let StructureEdit::Add { name, .. } =
+        next_control(session.preview(), Some(session), kind, position)?
+    else {
         return None;
     };
-    Some(StructureEdit::Duplicate { index, name, position })
+    Some(StructureEdit::Duplicate {
+        index,
+        name,
+        position,
+    })
 }
 
 const PAGE_HEADER: f32 = 18.;
@@ -503,7 +531,13 @@ fn container_hit(
     if let Some(index) = state.selected
         && let Some(child) = displayed_children(data, state.page).get(index)
         && editable(&child.control)
-        && let Some((bounds, surface)) = child_bounds(child, rect, factor, !data.page_labels.is_empty(), state.draft.as_ref().filter(|d| d.index == index))
+        && let Some((bounds, surface)) = child_bounds(
+            child,
+            rect,
+            factor,
+            !data.page_labels.is_empty(),
+            state.draft.as_ref().filter(|d| d.index == index),
+        )
         && resize_handle(bounds, surface).is_some_and(|handle| handle.contains(point))
     {
         return ContainerHit::Resize(index);
@@ -687,12 +721,17 @@ fn paint_container(
         && let Some(index) = state.selected
         && let Some(child) = displayed_children(data, active_page).get(index)
         && editable(&child.control)
-        && let Some((bounds, surface)) = child_bounds(child, rect, factor, !data.page_labels.is_empty(), state.draft.as_ref().filter(|d| d.index == index))
+        && let Some((bounds, surface)) = child_bounds(
+            child,
+            rect,
+            factor,
+            !data.page_labels.is_empty(),
+            state.draft.as_ref().filter(|d| d.index == index),
+        )
         && let Some(handle) = resize_handle(bounds, surface)
     {
         paint_resize_handle(&p, handle);
     }
-
 }
 
 #[derive(Default)]
@@ -890,9 +929,27 @@ fn nested_panel(
         (surface.size[1] as f32 * 72. / 2540.).round()
     ));
     let mut action = None;
-    let order = ui.push_id("nested_tab_order", |ui| tab_order_panel(ui, lang, &surface.tab_order, |index| surface.children.get(index).map_or("?", |child| child.control.name.as_str()), can_edit && !pending)).inner;
+    let order = ui
+        .push_id("nested_tab_order", |ui| {
+            tab_order_panel(
+                ui,
+                lang,
+                &surface.tab_order,
+                |index| {
+                    surface
+                        .children
+                        .get(index)
+                        .map_or("?", |child| child.control.name.as_str())
+                },
+                can_edit && !pending,
+            )
+        })
+        .inner;
     if let Some(order) = order {
-        action = Some(WorkAction::Nested(target, vec![NestedEdit::TabOrder(order)]));
+        action = Some(WorkAction::Nested(
+            target,
+            vec![NestedEdit::TabOrder(order)],
+        ));
     }
 
     ui.add_enabled_ui(can_edit && !pending, |ui| {
@@ -1125,9 +1182,17 @@ fn nested_panel(
             draft.style = child.style.clone();
         }
         if let Some(copy) = duplicate_control(session, index, &child.control)
-            && ui.add_enabled(!pending, egui::Button::new(t("Duplicate child", "Дублировать элемент"))).clicked()
+            && ui
+                .add_enabled(
+                    !pending,
+                    egui::Button::new(t("Duplicate child", "Дублировать элемент")),
+                )
+                .clicked()
         {
-            action = Some(WorkAction::Nested(target, vec![NestedEdit::Structure(copy)]));
+            action = Some(WorkAction::Nested(
+                target,
+                vec![NestedEdit::Structure(copy)],
+            ));
         }
         ui.checkbox(
             &mut state.confirm_remove,
@@ -2424,7 +2489,18 @@ impl Designer {
                     requested = Some(WorkAction::Save);
                 }
             }
-            if let Some(order) = ui.push_id("root_tab_order", |ui| tab_order_panel(ui, lang, s.tab_order(), |index| m.controls.get(index).map_or("?", |c| c.name.as_str()), !saving && requested.is_none() && !draft_dirty)).inner {
+            if let Some(order) = ui
+                .push_id("root_tab_order", |ui| {
+                    tab_order_panel(
+                        ui,
+                        lang,
+                        s.tab_order(),
+                        |index| m.controls.get(index).map_or("?", |c| c.name.as_str()),
+                        !saving && requested.is_none() && !draft_dirty,
+                    )
+                })
+                .inner
+            {
                 requested = Some(WorkAction::TabOrder(order));
             }
             egui::CollapsingHeader::new(t("Toolbox — add/remove controls", "Toolbox — добавить/удалить элементы"))
@@ -2604,7 +2680,8 @@ impl Designer {
                     match action {
                         WorkAction::Structure(edit) => {
                             selected = match &edit {
-                                StructureEdit::Add { name, .. } | StructureEdit::Duplicate { name, .. } => Some(name.clone()),
+                                StructureEdit::Add { name, .. }
+                                | StructureEdit::Duplicate { name, .. } => Some(name.clone()),
                                 StructureEdit::Remove { .. } => None,
                             };
                             current = Arc::new(
@@ -2612,7 +2689,9 @@ impl Designer {
                             );
                         }
                         WorkAction::TabOrder(order) => {
-                            current = Arc::new(current.stage_tab_order(&order).map_err(|e| e.to_string())?);
+                            current = Arc::new(
+                                current.stage_tab_order(&order).map_err(|e| e.to_string())?,
+                            );
                         }
                         WorkAction::Nested(target, edits) => {
                             for edit in edits {
@@ -2770,8 +2849,14 @@ mod tests {
         let clip = egui::Rect::from_min_max(bounds.min, egui::pos2(80., 35.));
         assert!(resize_handle(bounds, clip).is_none());
         let mut drag = DragGesture::resizing(0, [800, 400]);
-        assert_eq!(drag.geometry(egui::vec2(160., 35.), Some(100), [100, 100], [800, 400]), Some(([100, 100], [1000, 400])));
-        assert_eq!(drag.geometry(egui::vec2(-2000., -2000.), None, [100, 100], [1000, 400]), Some(([100, 100], [1, 1])));
+        assert_eq!(
+            drag.geometry(egui::vec2(160., 35.), Some(100), [100, 100], [800, 400]),
+            Some(([100, 100], [1000, 400]))
+        );
+        assert_eq!(
+            drag.geometry(egui::vec2(-2000., -2000.), None, [100, 100], [1000, 400]),
+            Some(([100, 100], [1, 1]))
+        );
     }
 
     #[test]
