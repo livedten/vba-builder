@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Contextual UserForm canvas menus and focused Ctrl/Cmd+C, V and D commands for canonical leaf copy, paste and duplication on root and generated Frame/MultiPage surfaces. Native clipboard text is never imported. Pending geometry has a separate in-memory apply action; shortcuts are disabled while drafts or structural work are pending.
+
 - Application-local UserForm clipboard: copy canonical streamed leaf controls between root surfaces and verified generated Frame/MultiPage pages. Paste assigns destination IDs, names and TabIndex, retains object bytes, and never copies VBA source or writes the clipboard to disk. Unsupported sites, parent controls and oversized objects are rejected.
 
 - On-canvas bottom-right resize handles for supported root controls and generated Frame/MultiPage leaf controls, with grid snapping and bounded sizes. Root geometry history includes resize; nested geometry remains staged.

@@ -430,6 +430,54 @@ fn duplicate_control(
 }
 
 /// Application-local clipboard: shared by designers, never sent to the OS or saved.
+fn clipboard_id() -> egui::Id {
+    egui::Id::new("form_control_clipboard")
+}
+
+fn copy_to_clipboard(
+    ctx: &egui::Context,
+    session: &LayoutSession,
+    target: Option<ContainerTarget>,
+    index: usize,
+) -> Result<(), String> {
+    let id = clipboard_id();
+    match session.copy_control(target, index) {
+        Ok(value) => {
+            ctx.data_mut(|d| {
+                d.insert_temp(id, Arc::new(value));
+                d.remove::<String>(id.with("error"));
+            });
+            Ok(())
+        }
+        Err(error) => {
+            let error = error.to_string();
+            ctx.data_mut(|d| d.insert_temp(id.with("error"), error.clone()));
+            Err(error)
+        }
+    }
+}
+
+fn paste_position(value: &ControlClipboard) -> Option<[i32; 2]> {
+    let position = value
+        .position()
+        .map(|n| n.saturating_add(200).min(1_000_000));
+    valid_geometry(position, value.size()).then_some(position)
+}
+
+fn paste_control(session: &LayoutSession, value: &ControlClipboard) -> Option<StructureEdit> {
+    let position = paste_position(value)?;
+    let StructureEdit::Add { name, .. } =
+        next_control(session.preview(), Some(session), value.kind(), position)?
+    else {
+        return None;
+    };
+    Some(StructureEdit::Paste {
+        clipboard: value.clone(),
+        name,
+        position,
+    })
+}
+
 fn clipboard_panel(
     ui: &mut egui::Ui,
     lang: Language,
@@ -439,9 +487,7 @@ fn clipboard_panel(
     allow: bool,
 ) -> Option<StructureEdit> {
     let t = |en, ru| lang.text(en, ru);
-    let id = egui::Id::new("form_control_clipboard");
-    let error_id = id.with("error");
-    let mut clipboard = ui.ctx().data(|d| d.get_temp::<Arc<ControlClipboard>>(id));
+    let id = clipboard_id();
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
         if ui
@@ -452,56 +498,155 @@ fn clipboard_panel(
             .clicked()
             && let Some(index) = selected
         {
-            match session.copy_control(target, index) {
-                Ok(value) => {
-                    let value = Arc::new(value);
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(id, value.clone());
-                        d.remove::<String>(error_id);
-                    });
-                    clipboard = Some(value);
-                }
-                Err(error) => {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(error_id, error.to_string());
-                    });
-                }
-            }
+            let _ = copy_to_clipboard(ui.ctx(), session, target, index);
         }
-        if let Some(value) = &clipboard {
-            let position = value
-                .position()
-                .map(|n| n.saturating_add(200).min(1_000_000));
-            let paste = next_control(session.preview(), Some(session), value.kind(), position);
+        if let Some(value) = ui.ctx().data(|d| d.get_temp::<Arc<ControlClipboard>>(id)) {
             if ui
                 .add_enabled(
-                    allow && paste.is_some() && valid_geometry(position, value.size()),
+                    allow && paste_position(&value).is_some(),
                     egui::Button::new(t("Paste control", "Вставить элемент")),
                 )
                 .clicked()
-                && let Some(StructureEdit::Add { name, .. }) = paste
             {
-                action = Some(StructureEdit::Paste {
-                    clipboard: (**value).clone(),
-                    name,
-                    position,
-                });
+                action = paste_control(session, &value);
             }
             ui.label(value.kind().name());
             if ui.small_button(t("Clear", "Очистить")).clicked() {
                 ui.ctx().data_mut(|d| {
                     d.remove::<Arc<ControlClipboard>>(id);
-                    d.remove::<String>(error_id);
+                    d.remove::<String>(id.with("error"));
                 });
             }
         } else {
             ui.label(t("Clipboard empty", "Буфер пуст"));
         }
     });
-    if let Some(error) = ui.ctx().data(|d| d.get_temp::<String>(error_id)) {
+    if let Some(error) = ui.ctx().data(|d| d.get_temp::<String>(id.with("error"))) {
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
     action
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CanvasCommand {
+    Copy,
+    Paste,
+    Duplicate,
+}
+
+/// Consume only designer-specific commands, once per frame. Native copy/paste
+/// events can accompany key events; the canvas uses its internal clipboard only.
+fn consume_canvas_command(events: &mut Vec<egui::Event>) -> Option<CanvasCommand> {
+    let mut command = None;
+    events.retain(|event| {
+        let next = match event {
+            egui::Event::Copy => Some(CanvasCommand::Copy),
+            egui::Event::Paste(_) => Some(CanvasCommand::Paste),
+            egui::Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } if (modifiers.command || modifiers.ctrl) && !modifiers.shift && !modifiers.alt => {
+                let key = match key {
+                    egui::Key::C => Some(CanvasCommand::Copy),
+                    egui::Key::V => Some(CanvasCommand::Paste),
+                    egui::Key::D => Some(CanvasCommand::Duplicate),
+                    _ => None,
+                };
+                if *repeat && key.is_some() {
+                    return false;
+                }
+                key
+            }
+            _ => None,
+        };
+        if let Some(next) = next {
+            command.get_or_insert(next);
+            false
+        } else {
+            true
+        }
+    });
+    command
+}
+
+fn canvas_commands(
+    ui: &mut egui::Ui,
+    lang: Language,
+    response: &egui::Response,
+    session: &LayoutSession,
+    target: Option<ContainerTarget>,
+    selected: Option<usize>,
+    allow: bool,
+) -> Result<Option<WorkAction>, String> {
+    let t = |en, ru| lang.text(en, ru);
+    let control = selected.and_then(|index| match target {
+        Some(target) => session
+            .nested_surface(target)?
+            .children
+            .get(index)
+            .map(|child| &child.control),
+        None => session.preview().controls.get(index),
+    });
+    let selected = selected.filter(|_| control.is_some_and(editable));
+    let clipboard = ui
+        .ctx()
+        .data(|d| d.get_temp::<Arc<ControlClipboard>>(clipboard_id()));
+    let mut command = if response.has_focus() && allow {
+        ui.input_mut(|input| consume_canvas_command(&mut input.events))
+    } else {
+        None
+    };
+    if allow {
+        response.context_menu(|ui| {
+            for (enabled, action, label) in [
+                (
+                    selected.is_some(),
+                    CanvasCommand::Copy,
+                    t("Copy control  Ctrl+C", "Копировать  Ctrl+C"),
+                ),
+                (
+                    clipboard.as_deref().and_then(paste_position).is_some(),
+                    CanvasCommand::Paste,
+                    t("Paste control  Ctrl+V", "Вставить  Ctrl+V"),
+                ),
+                (
+                    selected.is_some(),
+                    CanvasCommand::Duplicate,
+                    t("Duplicate  Ctrl+D", "Дублировать  Ctrl+D"),
+                ),
+            ] {
+                if ui
+                    .add_enabled(enabled, egui::Button::new(label))
+                    .clicked()
+                {
+                    command = Some(action);
+                    ui.close_menu();
+                }
+            }
+        });
+    }
+    let edit = match command {
+        Some(CanvasCommand::Copy) => {
+            if let Some(index) = selected {
+                copy_to_clipboard(ui.ctx(), session, target, index)?;
+            }
+            None
+        }
+        Some(CanvasCommand::Paste) => clipboard
+            .as_deref()
+            .and_then(|value| paste_control(session, value)),
+        Some(CanvasCommand::Duplicate) => selected
+            .zip(control)
+            .and_then(|(index, control)| duplicate_control(session, index, control)),
+        None => None,
+    };
+    Ok(edit.map(|edit| match target {
+        Some(target) => WorkAction::Nested(target, vec![NestedEdit::Structure(edit)]),
+        None => WorkAction::Structure(edit),
+    }))
 }
 
 const PAGE_HEADER: f32 = 18.;
@@ -1846,6 +1991,10 @@ impl Designer {
         let height = (m.client_twips[1] as f32 / 15.).max(1.);
         let scale = self.zoom.min(2000. / width).min(2000. / height);
         let before_canvas = snapshot(m);
+        let geometry_dirty = self
+            .session
+            .as_ref()
+            .is_some_and(|s| !pending(m, s.preview()).is_empty());
         let mut record_drag = false;
         ui.horizontal_top(|ui| {
             let structure_supported = self.session.as_ref().is_some_and(|session| session.structure_supported());
@@ -1898,7 +2047,7 @@ impl Designer {
                 .show(ui, |ui| {
                     let (r, placement_response) = ui.allocate_exact_size(
                         egui::vec2(width * scale, height * scale + 26.),
-                        if self.placing && !saving {
+                        if !saving {
                             egui::Sense::click()
                         } else {
                             egui::Sense::hover()
@@ -1935,6 +2084,20 @@ impl Designer {
                                 requested = Some(WorkAction::Structure(edit));
                                 self.placing = false;
                             }
+                        }
+                    }
+                    // Background focus explicitly targets the root form, not a selected container.
+                    if !self.placing && !saving && !draft_dirty
+                        && (placement_response.clicked() || placement_response.secondary_clicked()) {
+                        self.selected = None;
+                        placement_response.request_focus();
+                    }
+                    if !self.placing && let Some(session) = self.session.as_deref() {
+                        match canvas_commands(ui, lang, &placement_response, session, None, None,
+                            can_place && !draft_dirty && !geometry_dirty && requested.is_none()) {
+                            Ok(Some(action)) => requested = Some(action),
+                            Ok(None) => {}
+                            Err(error) => self.error = error,
                         }
                     }
                     if self.grid && grid_step(self.grid_pt) as f32 * factor >= 4. {
@@ -1994,8 +2157,9 @@ impl Designer {
                             .on_hover_text(format!("{} ({})", c.name, c.kind()));
                         if let Some(container) = container {
                             if !saving && !self.placing && (!draft_dirty || self.selected == Some(i)) {
-                                if resp.clicked() || resp.drag_started() {
+                                if resp.clicked() || resp.secondary_clicked() || resp.drag_started() {
                                     self.selected = Some(i);
+                                    resp.request_focus();
                                     self.nested.bind(&c.name);
                                     let point = if resp.drag_started() {
                                         ui.input(|input| input.pointer.press_origin())
@@ -2005,7 +2169,7 @@ impl Designer {
                                     if let Some(point) = point {
                                         let hit = container_hit(&painter, cr, container, factor, &self.nested, point);
                                         let pending = self.session.as_deref().is_some_and(|s| self.nested.pending(s, i).is_some());
-                                        if resp.clicked() {
+                                        if resp.clicked() || resp.secondary_clicked() {
                                             self.nested.select_hit(hit, pending);
                                         } else if structure_supported && let ContainerHit::Child(index) | ContainerHit::Resize(index) = hit {
                                             self.nested.select_hit(hit, pending);
@@ -2027,6 +2191,20 @@ impl Designer {
                                     }
                                 }
                             }
+                            if !self.placing && self.selected == Some(i)
+                                && let Some(session) = self.session.as_deref() {
+                                let target = ContainerTarget {
+                                    root: i,
+                                    page: (!container.page_labels.is_empty()).then_some(self.nested.page),
+                                };
+                                match canvas_commands(ui, lang, &resp, session, Some(target), self.nested.selected,
+                                    can_place && !draft_dirty && !geometry_dirty && requested.is_none()
+                                        && self.nested.pending(session, i).is_none()) {
+                                    Ok(Some(action)) => requested = Some(action),
+                                    Ok(None) => {}
+                                    Err(error) => self.error = error,
+                                }
+                            }
                             let state = (self.selected == Some(i) && self.nested.root_name == c.name).then_some(&self.nested);
                             if structure_supported && !saving && !self.placing && resp.hovered()
                                 && let Some(state) = state
@@ -2040,10 +2218,20 @@ impl Designer {
                             }
                             continue;
                         }
-                        if (resp.clicked() || resp.dragged())
+                        if (resp.clicked() || resp.secondary_clicked() || resp.dragged())
                             && (!draft_dirty || self.selected == Some(i))
                         {
                             self.selected = Some(i);
+                            resp.request_focus();
+                        }
+                        if !self.placing && self.selected == Some(i)
+                            && let Some(session) = self.session.as_deref() {
+                            match canvas_commands(ui, lang, &resp, session, None, Some(i),
+                                can_place && !draft_dirty && !geometry_dirty && requested.is_none()) {
+                                Ok(Some(action)) => requested = Some(action),
+                                Ok(None) => {}
+                                Err(error) => self.error = error,
+                            }
                         }
                         if resp.dragged()
                             && can_edit
@@ -2502,6 +2690,15 @@ impl Designer {
                 }
                 if ui
                     .add_enabled(
+                        !saving && requested.is_none() && !edits.is_empty(),
+                        egui::Button::new(t("Apply geometry", "Применить геометрию")),
+                    )
+                    .clicked()
+                {
+                    requested = Some(WorkAction::Apply);
+                }
+                if ui
+                    .add_enabled(
                         !saving && (dirty || self.saved),
                         egui::Button::new(t("Reset to original", "Сбросить к исходной форме")),
                     )
@@ -2616,10 +2813,12 @@ impl Designer {
                         if ui.add_enabled(allow,egui::Button::new(if self.placing {t("Cancel placement","Отменить размещение")} else {t("Place on canvas","Разместить на форме")})).clicked(){self.placing = !self.placing;}
                     });
                     if self.placing {ui.label(t("Click the form body to place the control.","Щёлкните в рабочей области формы."));}
+                    ui.label(t("Right-click the canvas or use Ctrl+C / Ctrl+V / Ctrl+D after selecting it. Apply pending geometry and properties first.",
+                        "ПКМ на форме или Ctrl+C / Ctrl+V / Ctrl+D после выделения. Сначала примените изменения геометрии и свойств."));
                     if let Some(edit) = clipboard_panel(
                         ui, lang, s, None,
                         self.selected.filter(|&index| m.controls.get(index).is_some_and(editable)),
-                        allow && !draft_dirty && action.is_none(),
+                        allow && !draft_dirty && edits.is_empty() && action.is_none(),
                     ) {
                         action = Some(edit);
                     }
@@ -2915,6 +3114,97 @@ mod tests {
             history.record(snapshot(&m));
         }
         assert_eq!(history.undo.len(), 100);
+    }
+
+    #[test]
+    fn canvas_shortcuts_consume_native_duplicates_but_preserve_other_input() {
+        let key = |key, modifiers, repeat| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers,
+        };
+        let shifted = egui::Modifiers {
+            shift: true,
+            ..egui::Modifiers::COMMAND
+        };
+        let mut events = vec![
+            egui::Event::Copy,
+            key(egui::Key::C, egui::Modifiers::COMMAND, false),
+            key(egui::Key::D, shifted, false),
+            egui::Event::Text("Other text".into()),
+        ];
+        assert_eq!(
+            consume_canvas_command(&mut events),
+            Some(CanvasCommand::Copy)
+        );
+        assert_eq!(events.len(), 2);
+        assert!(consume_canvas_command(&mut events).is_none());
+        assert_eq!(events.len(), 2);
+        let mut events = vec![
+            key(egui::Key::V, egui::Modifiers::COMMAND, false),
+            egui::Event::Paste("external clipboard is not imported".into()),
+        ];
+        assert_eq!(
+            consume_canvas_command(&mut events),
+            Some(CanvasCommand::Paste)
+        );
+        assert!(events.is_empty());
+        let mut events = vec![key(egui::Key::D, egui::Modifiers::COMMAND, true)];
+        assert!(consume_canvas_command(&mut events).is_none());
+        assert!(events.is_empty());
+        let mut events = vec![key(egui::Key::D, egui::Modifiers::COMMAND, false)];
+        assert_eq!(
+            consume_canvas_command(&mut events),
+            Some(CanvasCommand::Duplicate)
+        );
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn canvas_does_not_consume_text_copy_without_focus() {
+        let session = LayoutSession::blank("Demo", "Demo", [6000, 4000], false, 1251).unwrap();
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            events: vec![egui::Event::Copy],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let response = ui.allocate_response(egui::vec2(80., 40.), egui::Sense::click());
+                assert!(!response.has_focus());
+                assert!(
+                    canvas_commands(ui, Language::English, &response, &session, None, None, true)
+                        .unwrap()
+                        .is_none()
+                );
+                assert!(ui.input(|input| input.events.iter().any(|e| matches!(e, egui::Event::Copy))));
+            });
+        });
+    }
+
+    #[test]
+    fn canvas_clipboard_uses_destination_names_and_keeps_source_unchanged() {
+        let source = LayoutSession::blank("SourceForm", "Source", [6000, 4000], false, 1251)
+            .unwrap()
+            .stage_structure(&StructureEdit::Add {
+                kind: ToolboxControl::Label,
+                name: "Label1".into(),
+                position: [100, 100],
+                size: [1000, 400],
+            })
+            .unwrap();
+        let ctx = egui::Context::default();
+        copy_to_clipboard(&ctx, &source, None, 0).unwrap();
+        let clipboard = ctx
+            .data(|d| d.get_temp::<Arc<ControlClipboard>>(clipboard_id()))
+            .unwrap();
+        let edit = paste_control(&source, &clipboard).unwrap();
+        let destination = source.stage_structure(&edit).unwrap();
+        assert_eq!(destination.preview().controls[1].name, "Label2");
+        assert_eq!(destination.preview().controls[1].position, Some([300, 300]));
+        assert_eq!(source.preview().controls.len(), 1);
     }
 
     #[test]
