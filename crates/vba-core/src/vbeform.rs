@@ -1010,6 +1010,7 @@ pub struct ContainerPreview {
     pub caption: Option<String>,
     pub children: Vec<ContainerChild>,
     pub page_labels: Vec<String>,
+    pub tab_order: Vec<usize>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -1113,11 +1114,13 @@ fn load_container(
             });
         }
     }
+    let tab_order = if class == 57 { Vec::new() } else { fp::tab_order(&f, &o).unwrap_or_default() };
     Ok(ContainerPreview {
         size,
         caption,
         children,
         page_labels,
+        tab_order,
     })
 }
 
@@ -1380,6 +1383,7 @@ pub struct ContainerTarget {
 pub enum NestedEdit {
     Structure(crate::form_preview::StructureEdit),
     Geometry(crate::form_preview::GeometryEdit),
+    TabOrder(Vec<usize>),
     Style {
         index: usize,
         style: crate::form_preview::StyleProperties,
@@ -1401,6 +1405,7 @@ pub struct LayoutSession {
     properties: Vec<Option<crate::form_preview::TextProperty>>,
     styles: Vec<Option<crate::form_preview::StyleProperties>>,
     tab_labels: Vec<Option<Vec<String>>>,
+    tab_order: Vec<usize>,
     containers: BTreeMap<usize, ContainerPreview>,
     additions: ContainerAdditions,
 }
@@ -1508,6 +1513,7 @@ impl LayoutSession {
             Vec::new()
         };
         let tab_labels = crate::form_preview::tab_labels(&f, &o)?;
+        let tab_order = if structural { crate::form_preview::tab_order(&f, &o)? } else { Vec::new() };
         Ok(Self {
             frm,
             frx,
@@ -1518,6 +1524,7 @@ impl LayoutSession {
             properties,
             styles,
             tab_labels,
+            tab_order,
             containers,
             additions: BTreeMap::new(),
         })
@@ -1585,6 +1592,26 @@ impl LayoutSession {
         self.tab_labels.get(index)?.as_deref()
     }
 
+    pub fn tab_order(&self) -> &[usize] {
+        &self.tab_order
+    }
+
+    pub fn stage_tab_order(&self, order: &[usize]) -> Result<Self> {
+        if !self.structural {
+            return Err(Error::format("tab order unavailable for this form"));
+        }
+        let (_, mut c) = pair(&decode(&self.frm, self.code_page)?, &self.frx, &self.filename)?;
+        let f = read_stream(&mut c, Path::new("/f"))?;
+        let o = read_stream(&mut c, Path::new("/o"))?;
+        drop(c);
+        let nf = crate::form_preview::edit_tab_order(&f, &o, order)?;
+        let stage = self.stage_pair(BTreeMap::from([(PathBuf::from("/f"), nf)]), &self.preview)?;
+        if stage.tab_order() != order {
+            return Err(Error::format("staged tab order differs"));
+        }
+        Ok(stage)
+    }
+
     pub fn container(&self, index: usize) -> Option<&ContainerPreview> {
         self.containers.get(&index)
     }
@@ -1624,6 +1651,8 @@ impl LayoutSession {
         self.preview == other.preview
             && self.containers == other.containers
             && self.tab_labels == other.tab_labels
+            && self.tab_order == other.tab_order
+            && self.styles == other.styles
     }
 
     pub fn nested_surface(&self, target: ContainerTarget) -> Option<&ContainerPreview> {
@@ -1704,6 +1733,12 @@ impl LayoutSession {
                         }
                         name
                     }
+                    StructureEdit::Duplicate { name, .. } => {
+                        if self.contains_control_name(name) {
+                            return Err(Error::format("duplicate control name"));
+                        }
+                        name
+                    }
                     StructureEdit::Remove { index } => {
                         &surface
                             .children
@@ -1723,7 +1758,7 @@ impl LayoutSession {
                         "control name occurs in form code or equals form name",
                     ));
                 }
-                let adding = matches!(edit, StructureEdit::Add { .. });
+                let adding = matches!(edit, StructureEdit::Add { .. } | StructureEdit::Duplicate { .. });
                 if adding {
                     let high = fp::max_control_id(&f, &o)?;
                     fp::set_max_control_id(&mut lf, &lo, high)?;
@@ -1747,6 +1782,11 @@ impl LayoutSession {
                 c.position = Some(edit.position);
                 c.size = Some(edit.size);
                 (nf, no, controls)
+            }
+            NestedEdit::TabOrder(order) => {
+                let nf = fp::edit_tab_order(&lf, &lo, order)?;
+                let controls = surface.children.iter().map(|c| c.control.clone()).collect();
+                (nf, lo, controls)
             }
             NestedEdit::Style { index, style } => {
                 let (nf, no) = fp::edit_style(&lf, &lo, *index, style)?;
@@ -1775,6 +1815,9 @@ impl LayoutSession {
             .ne(expected.iter())
         {
             return Err(Error::format("nested edit verification failed"));
+        }
+        if matches!(edit, NestedEdit::TabOrder(order) if &after.tab_order != order) {
+            return Err(Error::format("nested tab order verification failed"));
         }
         if matches!(edit, NestedEdit::Style { index, style }
             if after.children.get(*index).and_then(|c| c.style.as_ref()) != Some(style))
@@ -1805,7 +1848,7 @@ impl LayoutSession {
         let text = decode(&self.frm, self.code_page)?;
         let (frame, mut c) = pair(&text, &self.frx, &self.filename)?;
         let name = match edit {
-            StructureEdit::Add { name, .. } => {
+            StructureEdit::Add { name, .. } | StructureEdit::Duplicate { name, .. } => {
                 if self.contains_control_name(name) {
                     return Err(Error::format("duplicate control name"));
                 }

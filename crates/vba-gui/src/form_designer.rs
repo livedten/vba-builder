@@ -178,6 +178,7 @@ struct DragGesture {
     origin: [i32; 2],
     delta: [f64; 2],
     recorded: bool,
+    resize: bool,
 }
 impl DragGesture {
     fn new(index: usize, origin: [i32; 2]) -> Self {
@@ -186,7 +187,11 @@ impl DragGesture {
             origin,
             delta: [0.; 2],
             recorded: false,
+            resize: false,
         }
+    }
+    fn resizing(index: usize, size: [i32; 2]) -> Self {
+        Self { resize: true, ..Self::new(index, size) }
     }
     fn advance(&mut self, delta: [f64; 2], grid: Option<i32>) -> [i32; 2] {
         for (sum, d) in self.delta.iter_mut().zip(delta) {
@@ -194,13 +199,40 @@ impl DragGesture {
         }
         std::array::from_fn(|i| {
             let n = f64::from(self.origin[i]) + self.delta[i];
-            if let Some(step) = grid {
+            let value = if let Some(step) = grid {
                 snap(n, step)
             } else {
                 n.round() as i32
-            }
+            };
+            if self.resize { value.clamp(1, 1_000_000) } else { value }
         })
     }
+
+    fn geometry(
+        &mut self,
+        delta: egui::Vec2,
+        grid: Option<i32>,
+        position: [i32; 2],
+        size: [i32; 2],
+    ) -> Option<([i32; 2], [i32; 2])> {
+        let next = self.advance([f64::from(delta.x), f64::from(delta.y)], grid);
+        let (position, size) = if self.resize { (position, next) } else { (next, size) };
+        valid_geometry(position, size).then_some((position, size))
+    }
+}
+
+fn resize_handle(bounds: egui::Rect, clip: egui::Rect) -> Option<egui::Rect> {
+    if !bounds.is_positive() || !clip.contains(bounds.max) {
+        return None;
+    }
+    let extent = 7_f32.min(bounds.width()).min(bounds.height());
+    let handle = egui::Rect::from_min_max(bounds.max - egui::vec2(extent, extent), bounds.max);
+    let handle = handle.intersect(clip);
+    handle.is_positive().then_some(handle)
+}
+
+fn paint_resize_handle(painter: &egui::Painter, handle: egui::Rect) {
+    painter.rect_filled(handle, 1., Color32::from_rgb(25, 92, 198));
 }
 
 fn canvas_height(viewport_height: f32) -> f32 {
@@ -259,6 +291,7 @@ enum WorkAction {
     Save,
     Commit,
     Structure(StructureEdit),
+    TabOrder(Vec<usize>),
     Nested(ContainerTarget, Vec<NestedEdit>),
 }
 struct Staged {
@@ -314,6 +347,60 @@ fn next_control(
     })
 }
 
+fn tab_order_panel<'a>(
+    ui: &mut egui::Ui,
+    lang: Language,
+    order: &[usize],
+    name: impl Fn(usize) -> &'a str,
+    allow: bool,
+) -> Option<Vec<usize>> {
+    let mut next = None;
+    if order.is_empty() { return None; }
+    egui::CollapsingHeader::new(lang.text("Tab order", "Порядок TabIndex"))
+        .show(ui, |ui| {
+            ui.label(lang.text("Stored order; TabStop is unchanged.", "Порядок элементов; TabStop не меняется."));
+            egui::ScrollArea::vertical().max_height(180.).show(ui, |ui| {
+                for (rank, &index) in order.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{rank}. {}", name(index)));
+                        for (enabled, button, target) in [
+                            (rank > 0, "↑", rank.saturating_sub(1)),
+                            (rank + 1 < order.len(), "↓", rank + 1),
+                        ] {
+                            if ui.add_enabled(allow && enabled, egui::Button::new(button)).clicked() {
+                                let mut updated = order.to_vec();
+                                updated.swap(rank, target);
+                                next = Some(updated);
+                            }
+                        }
+                    });
+                }
+            });
+        });
+    next
+}
+
+fn duplicate_control(
+    session: &LayoutSession,
+    index: usize,
+    control: &vba_core::form_preview::Control,
+) -> Option<StructureEdit> {
+    if !editable(control) {
+        return None;
+    }
+    let kind = ToolboxControl::ALL.into_iter().find(|k| k.name() == control.kind())?;
+    let pos = control.position?;
+    let size = control.size?;
+    let position = pos.map(|n| n.saturating_add(200).min(1_000_000));
+    if !valid_geometry(position, size) {
+        return None;
+    }
+    let StructureEdit::Add { name, .. } = next_control(session.preview(), Some(session), kind, position)? else {
+        return None;
+    };
+    Some(StructureEdit::Duplicate { index, name, position })
+}
+
 const PAGE_HEADER: f32 = 18.;
 
 fn page_tabs(painter: &egui::Painter, rect: egui::Rect, labels: &[String]) -> Vec<egui::Rect> {
@@ -352,13 +439,13 @@ fn displayed_children(
     }
 }
 
-fn child_rect(
+fn child_bounds(
     child: &vba_core::vbeform::ContainerChild,
     rect: egui::Rect,
     factor: f32,
     has_tabs: bool,
     draft: Option<&NestedDraft>,
-) -> Option<egui::Rect> {
+) -> Option<(egui::Rect, egui::Rect)> {
     let pos = child.control.position?;
     let size = child
         .control
@@ -370,15 +457,27 @@ fn child_rect(
     let bounds = egui::Rect::from_min_size(
         surface.min + egui::vec2(x as f32, y as f32) * factor,
         egui::vec2(w as f32, h as f32) * factor,
-    )
-    .intersect(surface);
-    bounds.is_positive().then_some(bounds)
+    );
+    Some((bounds, surface))
+}
+
+fn child_rect(
+    child: &vba_core::vbeform::ContainerChild,
+    rect: egui::Rect,
+    factor: f32,
+    has_tabs: bool,
+    draft: Option<&NestedDraft>,
+) -> Option<egui::Rect> {
+    let (bounds, surface) = child_bounds(child, rect, factor, has_tabs, draft)?;
+    let clipped = bounds.intersect(surface);
+    clipped.is_positive().then_some(clipped)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ContainerHit {
     Page(usize),
     Child(usize),
+    Resize(usize),
     Background,
 }
 
@@ -400,6 +499,14 @@ fn container_hit(
         if tab.contains(point) {
             return ContainerHit::Page(i);
         }
+    }
+    if let Some(index) = state.selected
+        && let Some(child) = displayed_children(data, state.page).get(index)
+        && editable(&child.control)
+        && let Some((bounds, surface)) = child_bounds(child, rect, factor, !data.page_labels.is_empty(), state.draft.as_ref().filter(|d| d.index == index))
+        && resize_handle(bounds, surface).is_some_and(|handle| handle.contains(point))
+    {
+        return ContainerHit::Resize(index);
     }
     for (i, child) in displayed_children(data, state.page)
         .iter()
@@ -428,6 +535,7 @@ fn paint_container(
     factor: f32,
     depth: usize,
     state: Option<&NestedPanel>,
+    can_resize: bool,
 ) {
     if depth >= 8 || !rect.is_positive() {
         return;
@@ -490,7 +598,7 @@ fn paint_container(
             continue;
         };
         if let Some(container) = &child.container {
-            paint_container(&p, cr, container, factor, depth + 1, None);
+            paint_container(&p, cr, container, factor, depth + 1, None, false);
         } else {
             let q = p.with_clip_rect(cr.intersect(p.clip_rect()));
             let style = draft
@@ -574,6 +682,17 @@ fn paint_container(
             );
         }
     }
+    if can_resize
+        && let Some(state) = state
+        && let Some(index) = state.selected
+        && let Some(child) = displayed_children(data, active_page).get(index)
+        && editable(&child.control)
+        && let Some((bounds, surface)) = child_bounds(child, rect, factor, !data.page_labels.is_empty(), state.draft.as_ref().filter(|d| d.index == index))
+        && let Some(handle) = resize_handle(bounds, surface)
+    {
+        paint_resize_handle(&p, handle);
+    }
+
 }
 
 #[derive(Default)]
@@ -608,7 +727,7 @@ impl NestedPanel {
         }
         let (page, selected) = match hit {
             ContainerHit::Page(page) => (page, None),
-            ContainerHit::Child(index) => (self.page, Some(index)),
+            ContainerHit::Child(index) | ContainerHit::Resize(index) => (self.page, Some(index)),
             ContainerHit::Background => (self.page, None),
         };
         if self.page != page || self.selected != selected {
@@ -619,7 +738,8 @@ impl NestedPanel {
         }
     }
 
-    fn start_drag(&mut self, data: &ContainerPreview, index: usize) {
+    fn start_drag(&mut self, data: &ContainerPreview, index: usize, resize: bool) {
+        self.drag = None;
         let Some(child) = displayed_children(data, self.page).get(index) else {
             return;
         };
@@ -643,7 +763,11 @@ impl NestedPanel {
             });
         }
         if let Some(d) = &self.draft {
-            self.drag = Some(DragGesture::new(index, [d.geometry[0], d.geometry[1]]));
+            self.drag = Some(if resize {
+                DragGesture::resizing(index, [d.geometry[2], d.geometry[3]])
+            } else {
+                DragGesture::new(index, [d.geometry[0], d.geometry[1]])
+            });
         }
     }
 
@@ -654,12 +778,13 @@ impl NestedPanel {
         if gesture.index != draft.index {
             return false;
         }
-        let pos = gesture.advance([f64::from(delta.x), f64::from(delta.y)], grid);
-        if !valid_geometry(pos, [draft.geometry[2], draft.geometry[3]]) {
+        let [x, y, w, h] = draft.geometry;
+        let Some((pos, size)) = gesture.geometry(delta, grid, [x, y], [w, h]) else {
             return false;
-        }
-        let changed = draft.geometry[..2] != pos;
-        draft.geometry[..2].copy_from_slice(&pos);
+        };
+        let next = [pos[0], pos[1], size[0], size[1]];
+        let changed = draft.geometry != next;
+        draft.geometry = next;
         changed
     }
 
@@ -765,6 +890,11 @@ fn nested_panel(
         (surface.size[1] as f32 * 72. / 2540.).round()
     ));
     let mut action = None;
+    let order = ui.push_id("nested_tab_order", |ui| tab_order_panel(ui, lang, &surface.tab_order, |index| surface.children.get(index).map_or("?", |child| child.control.name.as_str()), can_edit && !pending)).inner;
+    if let Some(order) = order {
+        action = Some(WorkAction::Nested(target, vec![NestedEdit::TabOrder(order)]));
+    }
+
     ui.add_enabled_ui(can_edit && !pending, |ui| {
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("nested_kind")
@@ -993,6 +1123,11 @@ fn nested_panel(
             draft.geometry = original;
             draft.text = original_text.to_owned();
             draft.style = child.style.clone();
+        }
+        if let Some(copy) = duplicate_control(session, index, &child.control)
+            && ui.add_enabled(!pending, egui::Button::new(t("Duplicate child", "Дублировать элемент"))).clicked()
+        {
+            action = Some(WorkAction::Nested(target, vec![NestedEdit::Structure(copy)]));
         }
         ui.checkbox(
             &mut state.confirm_remove,
@@ -1675,11 +1810,14 @@ impl Designer {
                         if c.depth != 0 {
                             continue;
                         }
-                        let cr = egui::Rect::from_min_size(
+                        let bounds = egui::Rect::from_min_size(
                             body.min + egui::vec2(pos[0] as f32, pos[1] as f32) * factor,
                             egui::vec2(size[0] as f32, size[1] as f32) * factor,
-                        )
-                        .intersect(body);
+                        );
+                        let cr = bounds.intersect(body);
+                        let was_selected = self.selected == Some(i);
+                        let handle = (was_selected && can_edit && !self.placing && container.is_none() && editable(c))
+                            .then(|| resize_handle(bounds, body)).flatten();
                         if !cr.is_positive() {
                             continue;
                         }
@@ -1711,10 +1849,10 @@ impl Designer {
                                         let pending = self.session.as_deref().is_some_and(|s| self.nested.pending(s, i).is_some());
                                         if resp.clicked() {
                                             self.nested.select_hit(hit, pending);
-                                        } else if structure_supported && let ContainerHit::Child(index) = hit {
+                                        } else if structure_supported && let ContainerHit::Child(index) | ContainerHit::Resize(index) = hit {
                                             self.nested.select_hit(hit, pending);
                                             if self.nested.selected == Some(index) {
-                                                self.nested.start_drag(container, index);
+                                                self.nested.start_drag(container, index, matches!(hit, ContainerHit::Resize(_)));
                                             }
                                         }
                                     }
@@ -1732,7 +1870,13 @@ impl Designer {
                                 }
                             }
                             let state = (self.selected == Some(i) && self.nested.root_name == c.name).then_some(&self.nested);
-                            paint_container(&painter, cr, container, factor, 0, state);
+                            if structure_supported && !saving && !self.placing && resp.hovered()
+                                && let Some(state) = state
+                                && let Some(point) = resp.hover_pos()
+                                && matches!(container_hit(&painter, cr, container, factor, state, point), ContainerHit::Resize(_)) {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+                            }
+                            paint_container(&painter, cr, container, factor, 0, state, structure_supported && !saving && !self.placing);
                             if self.selected == Some(i) {
                                 painter.rect_stroke(cr, 2., egui::Stroke::new(2_f32, Color32::from_rgb(25, 92, 198)), egui::StrokeKind::Inside);
                             }
@@ -1751,16 +1895,18 @@ impl Designer {
                             if resp.drag_started()
                                 || self.drag.as_ref().is_none_or(|d| d.index != i)
                             {
-                                self.drag = Some(DragGesture::new(i, pos));
+                                let resize = handle.is_some_and(|h| ui.input(|input| input.pointer.press_origin()).is_some_and(|p| h.contains(p)));
+                                self.drag = Some(if resize { DragGesture::resizing(i, size) } else { DragGesture::new(i, pos) });
                             }
                             if let Some(gesture) = &mut self.drag {
-                                let d = resp.drag_delta() / factor;
-                                let next = gesture.advance(
-                                    [f64::from(d.x), f64::from(d.y)],
-                                    self.snap_grid.then(|| grid_step(self.grid_pt)),
-                                );
-                                if next != pos && valid_geometry(next, size) {
-                                    c.position = Some(next);
+                                let d = if resp.drag_started() {
+                                    ui.input(|input| input.pointer.press_origin().zip(input.pointer.interact_pos()))
+                                        .map_or(resp.drag_delta(), |(start, end)| end - start)
+                                } else { resp.drag_delta() };
+                                if let Some((next_pos, next_size)) = gesture.geometry(d / factor, self.snap_grid.then(|| grid_step(self.grid_pt)), pos, size)
+                                    && (next_pos != pos || next_size != size) {
+                                    c.position = Some(next_pos);
+                                    c.size = Some(next_size);
                                     if !gesture.recorded {
                                         record_drag = true;
                                         gesture.recorded = true;
@@ -1951,6 +2097,13 @@ impl Designer {
                                 ],
                                 egui::Stroke::new(1.2_f32, Color32::DARK_GRAY),
                             ));
+                        }
+                        if self.selected == Some(i) && can_edit && !self.placing && editable(c)
+                            && let Some(handle) = resize_handle(bounds, body) {
+                            paint_resize_handle(&painter, handle);
+                            if resp.hovered() && resp.hover_pos().is_some_and(|point| handle.contains(point)) {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+                            }
                         }
                     }
                 });
@@ -2271,6 +2424,9 @@ impl Designer {
                     requested = Some(WorkAction::Save);
                 }
             }
+            if let Some(order) = ui.push_id("root_tab_order", |ui| tab_order_panel(ui, lang, s.tab_order(), |index| m.controls.get(index).map_or("?", |c| c.name.as_str()), !saving && requested.is_none() && !draft_dirty)).inner {
+                requested = Some(WorkAction::TabOrder(order));
+            }
             egui::CollapsingHeader::new(t("Toolbox — add/remove controls", "Toolbox — добавить/удалить элементы"))
                 .id_salt("structure_toolbox")
                 .show(ui, |ui| {
@@ -2291,6 +2447,11 @@ impl Designer {
                         if ui.add_enabled(allow,egui::Button::new(if self.placing {t("Cancel placement","Отменить размещение")} else {t("Place on canvas","Разместить на форме")})).clicked(){self.placing = !self.placing;}
                     });
                     if self.placing {ui.label(t("Click the form body to place the control.","Щёлкните в рабочей области формы."));}
+                    if let Some(copy) = self.selected.and_then(|index| duplicate_control(s, index, m.controls.get(index)?))
+                        && ui.add_enabled(allow && !draft_dirty, egui::Button::new(t("Duplicate selected", "Дублировать выбранный"))).clicked() {
+                        action = Some(copy);
+                    }
+                    ui.label(t("Duplicate preserves a verified leaf object, not VBA event handlers.", "Копируется проверенный элемент, без обработчиков событий VBA."));
                     ui.label(t("Removal keeps VBA source unchanged. Review all project references and handlers before using the output.", "Удаление не меняет VBA-код. Проверьте ссылки и обработчики во всём проекте перед использованием."));
                     ui.checkbox(&mut self.confirm_remove,t("I have reviewed references","Я проверил ссылки"));
                     if ui.add_enabled(allow && self.confirm_remove && self.selected.is_some_and(|i| m.controls.get(i).is_some_and(|c| !matches!(c.class_index, 14 | 57))),egui::Button::new(t("Remove selected","Удалить выбранный"))).clicked() {
@@ -2443,12 +2604,15 @@ impl Designer {
                     match action {
                         WorkAction::Structure(edit) => {
                             selected = match &edit {
-                                StructureEdit::Add { name, .. } => Some(name.clone()),
+                                StructureEdit::Add { name, .. } | StructureEdit::Duplicate { name, .. } => Some(name.clone()),
                                 StructureEdit::Remove { .. } => None,
                             };
                             current = Arc::new(
                                 current.stage_structure(&edit).map_err(|e| e.to_string())?,
                             );
+                        }
+                        WorkAction::TabOrder(order) => {
+                            current = Arc::new(current.stage_tab_order(&order).map_err(|e| e.to_string())?);
                         }
                         WorkAction::Nested(target, edits) => {
                             for edit in edits {
@@ -2600,6 +2764,17 @@ mod tests {
     }
 
     #[test]
+    fn resize_keeps_position_snaps_size_and_rejects_clipped_corner() {
+        let bounds = egui::Rect::from_min_size(egui::pos2(10., 10.), egui::vec2(80., 30.));
+        assert!(resize_handle(bounds, bounds).unwrap().contains(bounds.max));
+        let clip = egui::Rect::from_min_max(bounds.min, egui::pos2(80., 35.));
+        assert!(resize_handle(bounds, clip).is_none());
+        let mut drag = DragGesture::resizing(0, [800, 400]);
+        assert_eq!(drag.geometry(egui::vec2(160., 35.), Some(100), [100, 100], [800, 400]), Some(([100, 100], [1000, 400])));
+        assert_eq!(drag.geometry(egui::vec2(-2000., -2000.), None, [100, 100], [1000, 400]), Some(([100, 100], [1, 1])));
+    }
+
+    #[test]
     fn canvas_selects_pages_and_moves_child_in_container_coordinates() {
         let session = LayoutSession::blank("Demo", "Demo", [6000, 4000], false, 1251)
             .unwrap()
@@ -2640,7 +2815,7 @@ mod tests {
                     container_hit(ui.painter(), rect, data, 0.1, &state, egui::pos2(40., 50.));
                 assert_eq!(hit, ContainerHit::Child(0));
                 state.select_hit(hit, false);
-                state.start_drag(data, 0);
+                state.start_drag(data, 0, false);
                 assert!(state.advance_drag(egui::vec2(74., 34.), Some(100)));
                 let (actual, edits) = state.pending(&session, 0).unwrap();
                 assert_eq!(actual, target);
@@ -2659,6 +2834,13 @@ mod tests {
                         .position,
                     Some([100, 100])
                 );
+                state.start_drag(data, 0, true);
+                assert!(state.advance_drag(egui::vec2(200., 100.), None));
+                let (_, edits) = state.pending(&session, 0).unwrap();
+                let resized = session.stage_nested(target, &edits[0]).unwrap();
+                let child = &resized.nested_surface(target).unwrap().children[0].control;
+                assert_eq!(child.position, Some([200, 100]));
+                assert_eq!(child.size, Some([1200, 500]));
             });
         });
     }

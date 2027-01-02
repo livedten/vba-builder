@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On-canvas bottom-right resize handles for supported root controls and generated Frame/MultiPage leaf controls, with grid snapping and bounded sizes. Root geometry history includes resize; nested geometry remains staged.
+- Duplicate supported canonical streamed leaf controls at root or inside generated containers; preserve object bytes, assign unique names and IDs, retain source VBA unchanged (event handlers are not copied). Unsupported site metadata and parent copies are rejected.
+- Dedicated TabIndex order panels for verified root controls and generated Frame/MultiPage surfaces; reorder Site fields without changing the object stream, TabStop or VBA code.
+
 - Local IDE layout preferences now preserve explorer width/visibility, properties and AI panes, output/problems panels, and separate workspace/standalone designer inspector width, zoom, grid and snapping. Reset and explicit save actions are available; normal exit saves too. Old settings use defaults, and values are bounded. No source or project path is added by the layout schema.
 
 - Direct click selection of generated Frame/MultiPage children and MultiPage design tabs; drag selected editable leaf controls in container-local coordinates with optional grid snapping and visible pending geometry, text and appearance. Pending edits block navigation to another child/page until applied or reset. Native containers remain read-only.

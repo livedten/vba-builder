@@ -941,6 +941,12 @@ pub enum StructureEdit {
         position: [i32; 2],
         size: [i32; 2],
     },
+    /// Copy a streamed leaf with a verified canonical site and byte-exact object.
+    Duplicate {
+        index: usize,
+        name: String,
+        position: [i32; 2],
+    },
     Remove {
         index: usize,
     },
@@ -1349,6 +1355,44 @@ pub(crate) fn structure_ids(f: &[u8], o: &[u8]) -> Result<Vec<u32>> {
         .collect())
 }
 
+/// Return indices in stored TabIndex order, independent of object stream order.
+pub(crate) fn tab_order(f: &[u8], o: &[u8]) -> Result<Vec<usize>> {
+    let parsed = validated_structure(f, o)?;
+    let mut order = vec![0; parsed.records.len()];
+    for (i, record) in parsed.records.iter().enumerate() {
+        order[record.meta.tab.unwrap() as usize] = i;
+    }
+    Ok(order)
+}
+
+/// Change only verified Site TabIndex fields. A permutation is required;
+/// object bytes, order, name, geometry, runtime flags and IDs are untouched.
+pub(crate) fn edit_tab_order(f: &[u8], o: &[u8], order: &[usize]) -> Result<Vec<u8>> {
+    let parsed = validated_structure(f, o)?;
+    if order.len() != parsed.records.len() {
+        return Err(Error::format("invalid tab order length"));
+    }
+    let mut used = vec![false; order.len()];
+    let mut nf = f.to_vec();
+    for (tab, &index) in order.iter().enumerate() {
+        let seen = used.get_mut(index).ok_or_else(|| Error::format("unknown tab order index"))?;
+        if *seen {
+            return Err(Error::format("duplicate tab order index"));
+        }
+        *seen = true;
+        let record = &parsed.records[index];
+        let at = parsed.count_offset + 8 + record.meta.tab_offset.unwrap();
+        nf[at..at + 2].copy_from_slice(&(tab as i16).to_le_bytes());
+    }
+    if nf == f {
+        return Err(Error::format("no changed tab order"));
+    }
+    if tab_order(&nf, o)? != order || controls(&nf, o)? != controls(f, o)? {
+        return Err(Error::format("tab order verification failed"));
+    }
+    Ok(nf)
+}
+
 pub(crate) fn max_control_id(f: &[u8], o: &[u8]) -> Result<u32> {
     let parsed = validated_structure(f, o)?;
     let offset = parsed.max_id_offset.unwrap();
@@ -1444,6 +1488,45 @@ pub(crate) fn edit_structure(
                     .is_parent()
                     .then(|| "Embedded parent control storage".into()),
             });
+            count += 1;
+        }
+        StructureEdit::Duplicate { index, name, position } => {
+            let r = parsed.records.get(*index)
+                .ok_or_else(|| Error::format("unknown duplicate source"))?;
+            let old = &expected[*index];
+            let kind = ToolboxControl::ALL.into_iter()
+                .find(|kind| !kind.is_parent() && kind.class() == old.class_index)
+                .ok_or_else(|| Error::format("only supported streamed leaf controls can be duplicated"))?;
+            if !editable(old)
+                || count >= MAX_SITES
+                || !name.is_ascii()
+                || !crate::vbeform::identifier(name)
+                || !name.strip_prefix(kind.name()).is_some_and(|suffix| {
+                    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+                })
+                || expected.iter().any(|c| c.name.eq_ignore_ascii_case(name))
+                || !valid_geometry(*position, old.size.unwrap())
+            {
+                return Err(Error::format("invalid duplicate name or geometry"));
+            }
+            let object = &o[r.object.clone()];
+            // Never drop opaque Site properties such as bindings, tags or grouping.
+            // Only a byte-identical canonical generated site is eligible.
+            let original_site = site_bytes(kind, &old.name, r.meta.id.unwrap(),
+                r.meta.tab.unwrap(), object.len(), old.position.unwrap())?;
+            if f[r.site.clone()] != original_site {
+                return Err(Error::format("duplicate requires a canonical streamed site"));
+            }
+            let id = max_id.checked_add(1)
+                .filter(|&n| n <= i32::MAX as u32)
+                .ok_or_else(|| Error::format("control ID exhausted"))?;
+            prefix[max_offset..max_offset + 4].copy_from_slice(&id.to_le_bytes());
+            let site = site_bytes(kind, name, id, count as i16, object.len(), *position)?;
+            appended = Some((site, object.to_vec()));
+            let mut clone = old.clone();
+            clone.name = name.clone();
+            clone.position = Some(*position);
+            expected.push(clone);
             count += 1;
         }
         StructureEdit::Remove { index } => {
@@ -2488,6 +2571,74 @@ mod tests {
         assert_eq!(u32::from_le_bytes(nf[8..12].try_into().unwrap()), last_id);
         assert_eq!(&no[p.records[0].object.clone()], &original_object);
     }
+    #[test]
+    fn reorder_tabs_changes_only_tab_fields_and_validates_permutation() {
+        let mut f = blank_form_stream([6000, 4000]).unwrap();
+        let mut o = Vec::new();
+        for (kind, name) in [(ToolboxControl::Label, "Label1"), (ToolboxControl::Image, "Image1"), (ToolboxControl::TextBox, "TextBox1")] {
+            (f, o, _) = edit_structure(&f, &o, &StructureEdit::Add {
+                kind, name: name.into(), position: [100, 200], size: [800, 500],
+            }).unwrap();
+        }
+        assert_eq!(tab_order(&f, &o).unwrap(), [0, 1, 2]);
+        let reordered = edit_tab_order(&f, &o, &[2, 0, 1]).unwrap();
+        let parsed = validated_structure(&f, &o).unwrap();
+        let mut restored = reordered.clone();
+        for r in &parsed.records {
+            let at = parsed.count_offset + 8 + r.meta.tab_offset.unwrap();
+            restored[at..at + 2].copy_from_slice(&f[at..at + 2]);
+        }
+        assert_eq!(restored, f);
+        assert_eq!(tab_order(&reordered, &o).unwrap(), [2, 0, 1]);
+        for invalid in [&[0, 0, 1][..], &[0, 1, 9], &[0, 1], &[0, 1, 2]] {
+            assert!(edit_tab_order(&f, &o, invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn duplicate_copies_object_bytes_and_rejects_noncanonical_sites() {
+        for kind in ToolboxControl::ALL.into_iter().filter(|kind| !kind.is_parent()) {
+            let f = blank_form_stream([6000, 4000]).unwrap();
+            let (f, o, _) = edit_structure(&f, &[], &StructureEdit::Add {
+                kind,
+                name: format!("{}1", kind.name()),
+                position: [100, 200],
+                size: [800, 500],
+            }).unwrap();
+            let edit = StructureEdit::Duplicate {
+                index: 0,
+                name: format!("{}2", kind.name()),
+                position: [300, 400],
+            };
+            let (nf, no, expected) = edit_structure(&f, &o, &edit).unwrap();
+            let after = validated_structure(&nf, &no).unwrap();
+            assert_eq!(after.records.len(), 2);
+            assert_eq!(after.records[1].meta.id, Some(2));
+            assert_eq!(after.records[1].meta.tab, Some(1));
+            assert_eq!(&no[after.records[0].object.clone()], &o);
+            assert_eq!(&no[after.records[1].object.clone()], &o);
+            assert_eq!(expected[1].position, Some([300, 400]));
+            assert_eq!(expected[1].size, expected[0].size);
+            assert_eq!(expected[1].caption, expected[0].caption);
+            assert!(edit_structure(&nf, &no, &edit).is_err());
+        }
+        let f = blank_form_stream([6000, 4000]).unwrap();
+        let (mut f, o, _) = edit_structure(&f, &[], &StructureEdit::Add {
+            kind: ToolboxControl::Label,
+            name: "Label1".into(),
+            position: [100, 200],
+            size: [800, 500],
+        }).unwrap();
+        let site = validated_structure(&f, &o).unwrap().records[0].site.start;
+        // The canonical Label site flags are 0x12; preserve a noncanonical site
+        // rather than silently dropping a runtime flag while cloning.
+        f[site + 16..site + 20].copy_from_slice(&0x13u32.to_le_bytes());
+        assert!(structure_supported(&f, &o));
+        assert!(edit_structure(&f, &o, &StructureEdit::Duplicate {
+            index: 0, name: "Label2".into(), position: [0, 0],
+        }).is_err());
+    }
+
     #[test]
     fn toolbox_rejects_bad_names_and_unverified_records() {
         let (f, o) = structural_fixture();

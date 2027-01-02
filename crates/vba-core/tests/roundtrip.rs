@@ -2650,6 +2650,51 @@ fn toolbox_frame_and_multipage_persist_empty_container_resources() {
 }
 
 #[test]
+fn duplicate_leaf_preserves_style_caption_and_global_names_after_reopen() {
+    use vba_core::{
+        form_preview::{StructureEdit, TextProperty, ToolboxControl},
+        vbeform::{ContainerTarget, LayoutSession, NestedEdit},
+    };
+    let temp = Temp::new();
+    let add = |kind, name: &str| StructureEdit::Add {
+        kind, name: name.into(), position: [100, 100], size: [3200, 2400],
+    };
+    let session = LayoutSession::blank("Demo", "Demo", [6000, 4000], false, 1251)
+        .unwrap()
+        .stage_structure(&add(ToolboxControl::Frame, "Frame1")).unwrap()
+        .stage_structure(&add(ToolboxControl::Label, "Label1")).unwrap()
+        .stage_text(1, TextProperty::Caption, "Профиль").unwrap();
+    let mut style = session.style(1).unwrap().clone();
+    style.fore_color = Some(0x224466);
+    let session = session.stage_style(1, &style).unwrap();
+    let duplicate = |index, name: &str| StructureEdit::Duplicate { index, name: name.into(), position: [300, 300] };
+    let root = session.stage_structure(&duplicate(1, "Label2")).unwrap();
+    assert_eq!(root.preview().controls[2].caption.as_deref(), Some("Профиль"));
+    let mut expected = style.clone();
+    expected.tab_index = 2;
+    assert_eq!(root.style(2), Some(&expected));
+    assert_eq!(session.preview().controls.len(), 2);
+    assert!(root.stage_structure(&duplicate(0, "Frame2")).is_err());
+    let target = ContainerTarget { root: 0, page: None };
+    let root = root.stage_nested(target, &NestedEdit::Structure(add(ToolboxControl::Label, "Label3"))).unwrap();
+    assert!(root.stage_nested(target, &NestedEdit::Structure(duplicate(0, "Label2"))).is_err());
+    let root = root.stage_nested(target, &NestedEdit::Structure(duplicate(0, "Label4"))).unwrap();
+    assert_eq!(root.nested_surface(target).unwrap().children.len(), 2);
+    assert_eq!(root.nested_surface(target).unwrap().children[1].control.name, "Label4");
+    let root = root.stage_tab_order(&[2, 0, 1]).unwrap()
+        .stage_nested(target, &NestedEdit::TabOrder(vec![1, 0])).unwrap();
+    assert_eq!(root.tab_order(), &[2, 0, 1]);
+    assert_eq!(root.nested_surface(target).unwrap().tab_order, [1, 0]);
+    let out = temp.0.join("duplicate");
+    root.write_new(&out).unwrap();
+    let reopened = LayoutSession::from_pair(&out.join("Demo.frm"), &out.join("Demo.frx"), 1251).unwrap();
+    assert_eq!(root.preview(), reopened.preview());
+    assert_eq!(root.tab_order(), reopened.tab_order());
+    assert_eq!(root.nested_surface(target), reopened.nested_surface(target));
+    assert_eq!(root.code_body().unwrap(), reopened.code_body().unwrap());
+}
+
+#[test]
 fn toolbox_nested_leaf_edits_are_isolated_and_survive_reopening() {
     use vba_core::{
         form_preview::{GeometryEdit, StructureEdit, TextProperty, ToolboxControl},
