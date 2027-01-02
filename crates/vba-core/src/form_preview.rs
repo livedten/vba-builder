@@ -933,6 +933,25 @@ impl ToolboxControl {
         }
     }
 }
+/// In-memory snapshot of a canonical streamed leaf. No VBA code or parent storage.
+#[derive(Clone, Debug)]
+pub struct ControlClipboard {
+    kind: ToolboxControl,
+    control: Control,
+    object: Vec<u8>,
+}
+impl ControlClipboard {
+    pub fn kind(&self) -> ToolboxControl {
+        self.kind
+    }
+    pub fn position(&self) -> [i32; 2] {
+        self.control.position.unwrap()
+    }
+    pub fn size(&self) -> [i32; 2] {
+        self.control.size.unwrap()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum StructureEdit {
     Add {
@@ -944,6 +963,11 @@ pub enum StructureEdit {
     /// Copy a streamed leaf with a verified canonical site and byte-exact object.
     Duplicate {
         index: usize,
+        name: String,
+        position: [i32; 2],
+    },
+    Paste {
+        clipboard: ControlClipboard,
         name: String,
         position: [i32; 2],
     },
@@ -1417,6 +1441,40 @@ pub(crate) fn set_max_control_id(f: &mut [u8], o: &[u8], id: u32) -> Result<()> 
 
 /// Rebuild only the site array and object stream, preserving each unaffected site/object
 /// record exactly except required TabIndex renumbering. Reparse and compare independently.
+/// Capture only an exact canonical site and its bounded object bytes.
+pub(crate) fn copy_leaf(f: &[u8], o: &[u8], index: usize) -> Result<ControlClipboard> {
+    let parsed = validated_structure(f, o)?;
+    let r = parsed
+        .records
+        .get(index)
+        .ok_or_else(|| Error::format("unknown copy source"))?;
+    let old = &parsed.controls[index].0;
+    let kind = ToolboxControl::ALL
+        .into_iter()
+        .find(|kind| !kind.is_parent() && kind.class() == old.class_index)
+        .ok_or_else(|| Error::format("only supported streamed leaf controls can be copied"))?;
+    let object = &o[r.object.clone()];
+    if !editable(old) || object.len() > 2 * 1024 * 1024 {
+        return Err(Error::format("unsupported or oversized clipboard control"));
+    }
+    let original_site = site_bytes(
+        kind,
+        &old.name,
+        r.meta.id.unwrap(),
+        r.meta.tab.unwrap(),
+        object.len(),
+        old.position.unwrap(),
+    )?;
+    if f[r.site.clone()] != original_site {
+        return Err(Error::format("copy requires a canonical streamed site"));
+    }
+    Ok(ControlClipboard {
+        kind,
+        control: old.clone(),
+        object: object.to_vec(),
+    })
+}
+
 pub(crate) fn edit_structure(
     f: &[u8],
     o: &[u8],
@@ -1544,6 +1602,43 @@ pub(crate) fn edit_structure(
             let site = site_bytes(kind, name, id, count as i16, object.len(), *position)?;
             appended = Some((site, object.to_vec()));
             let mut clone = old.clone();
+            clone.name = name.clone();
+            clone.position = Some(*position);
+            expected.push(clone);
+            count += 1;
+        }
+        StructureEdit::Paste {
+            clipboard,
+            name,
+            position,
+        } => {
+            let kind = clipboard.kind();
+            if count >= MAX_SITES
+                || !name.is_ascii()
+                || !crate::vbeform::identifier(name)
+                || !name.strip_prefix(kind.name()).is_some_and(|suffix| {
+                    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+                })
+                || expected.iter().any(|c| c.name.eq_ignore_ascii_case(name))
+                || !valid_geometry(*position, clipboard.size())
+            {
+                return Err(Error::format("invalid paste name or geometry"));
+            }
+            let id = max_id
+                .checked_add(1)
+                .filter(|&n| n <= i32::MAX as u32)
+                .ok_or_else(|| Error::format("control ID exhausted"))?;
+            prefix[max_offset..max_offset + 4].copy_from_slice(&id.to_le_bytes());
+            let site = site_bytes(
+                kind,
+                name,
+                id,
+                count as i16,
+                clipboard.object.len(),
+                *position,
+            )?;
+            appended = Some((site, clipboard.object.clone()));
+            let mut clone = clipboard.control.clone();
             clone.name = name.clone();
             clone.position = Some(*position);
             expected.push(clone);
@@ -2661,6 +2756,24 @@ mod tests {
             assert_eq!(expected[1].size, expected[0].size);
             assert_eq!(expected[1].caption, expected[0].caption);
             assert!(edit_structure(&nf, &no, &edit).is_err());
+            let clipboard = copy_leaf(&f, &o, 0).unwrap();
+            let empty = blank_form_stream([6000, 4000]).unwrap();
+            let (pf, po, pasted) = edit_structure(
+                &empty,
+                &[],
+                &StructureEdit::Paste {
+                    clipboard,
+                    name: format!("{}2", kind.name()),
+                    position: [300, 400],
+                },
+            )
+            .unwrap();
+            assert_eq!(po, o);
+            assert_eq!(pasted[0], expected[1]);
+            assert_eq!(
+                validated_structure(&pf, &po).unwrap().records[0].meta.id,
+                Some(1)
+            );
         }
         let f = blank_form_stream([6000, 4000]).unwrap();
         let (mut f, o, _) = edit_structure(
@@ -2679,6 +2792,7 @@ mod tests {
         // rather than silently dropping a runtime flag while cloning.
         f[site + 16..site + 20].copy_from_slice(&0x13u32.to_le_bytes());
         assert!(structure_supported(&f, &o));
+        assert!(copy_leaf(&f, &o, 0).is_err());
         assert!(
             edit_structure(
                 &f,

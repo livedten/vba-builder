@@ -34,4 +34,4 @@ The form source editor offers a bounded documented event catalog for the form an
 
 Local IDE layout persistence covers the explorer, workspace panel visibility, form inspector width and designer grid/zoom settings. Docking rearrangement and multi-monitor window restoration are not yet implemented.
 
-Verified root and generated-container leaf controls now support bottom-right mouse resizing, canonical leaf duplication, and independent TabIndex reordering. Clipboard transfer between forms, unsupported native sites, full container topology editing and host validation remain pending.
+Verified root and generated-container leaf controls now support bottom-right mouse resizing, canonical leaf duplication, and independent TabIndex reordering. An application-local clipboard now transfers canonical leaf objects between forms and verified generated container surfaces, with fresh destination IDs/names and no VBA event transfer. Unsupported native sites, full container topology editing and host validation remain pending.

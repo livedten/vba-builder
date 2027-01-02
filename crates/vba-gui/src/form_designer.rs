@@ -14,8 +14,8 @@ use std::{
 };
 use vba_core::{
     form_preview::{
-        FormPreview, GeometryEdit, StructureEdit, StyleProperties, TextProperty, ToolboxControl,
-        editable, valid_geometry,
+        ControlClipboard, FormPreview, GeometryEdit, StructureEdit, StyleProperties, TextProperty,
+        ToolboxControl, editable, valid_geometry,
     },
     vbeform::{ContainerPreview, ContainerTarget, LayoutSession, NestedEdit},
 };
@@ -427,6 +427,81 @@ fn duplicate_control(
         name,
         position,
     })
+}
+
+/// Application-local clipboard: shared by designers, never sent to the OS or saved.
+fn clipboard_panel(
+    ui: &mut egui::Ui,
+    lang: Language,
+    session: &LayoutSession,
+    target: Option<ContainerTarget>,
+    selected: Option<usize>,
+    allow: bool,
+) -> Option<StructureEdit> {
+    let t = |en, ru| lang.text(en, ru);
+    let id = egui::Id::new("form_control_clipboard");
+    let error_id = id.with("error");
+    let mut clipboard = ui.ctx().data(|d| d.get_temp::<Arc<ControlClipboard>>(id));
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(
+                allow && selected.is_some(),
+                egui::Button::new(t("Copy control", "Копировать элемент")),
+            )
+            .clicked()
+            && let Some(index) = selected
+        {
+            match session.copy_control(target, index) {
+                Ok(value) => {
+                    let value = Arc::new(value);
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(id, value.clone());
+                        d.remove::<String>(error_id);
+                    });
+                    clipboard = Some(value);
+                }
+                Err(error) => {
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(error_id, error.to_string());
+                    });
+                }
+            }
+        }
+        if let Some(value) = &clipboard {
+            let position = value
+                .position()
+                .map(|n| n.saturating_add(200).min(1_000_000));
+            let paste = next_control(session.preview(), Some(session), value.kind(), position);
+            if ui
+                .add_enabled(
+                    allow && paste.is_some() && valid_geometry(position, value.size()),
+                    egui::Button::new(t("Paste control", "Вставить элемент")),
+                )
+                .clicked()
+                && let Some(StructureEdit::Add { name, .. }) = paste
+            {
+                action = Some(StructureEdit::Paste {
+                    clipboard: (**value).clone(),
+                    name,
+                    position,
+                });
+            }
+            ui.label(value.kind().name());
+            if ui.small_button(t("Clear", "Очистить")).clicked() {
+                ui.ctx().data_mut(|d| {
+                    d.remove::<Arc<ControlClipboard>>(id);
+                    d.remove::<String>(error_id);
+                });
+            }
+        } else {
+            ui.label(t("Clipboard empty", "Буфер пуст"));
+        }
+    });
+    if let Some(error) = ui.ctx().data(|d| d.get_temp::<String>(error_id)) {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+    action
 }
 
 const PAGE_HEADER: f32 = 18.;
@@ -982,6 +1057,24 @@ fn nested_panel(
             }
         });
     });
+    if let Some(edit) = clipboard_panel(
+        ui,
+        lang,
+        session,
+        Some(target),
+        state.selected.filter(|&index| {
+            surface
+                .children
+                .get(index)
+                .is_some_and(|child| editable(&child.control))
+        }),
+        can_edit && !pending && action.is_none(),
+    ) {
+        action = Some(WorkAction::Nested(
+            target,
+            vec![NestedEdit::Structure(edit)],
+        ));
+    }
     let old = state.selected;
     egui::ScrollArea::vertical()
         .id_salt("nested_children")
@@ -2523,6 +2616,13 @@ impl Designer {
                         if ui.add_enabled(allow,egui::Button::new(if self.placing {t("Cancel placement","Отменить размещение")} else {t("Place on canvas","Разместить на форме")})).clicked(){self.placing = !self.placing;}
                     });
                     if self.placing {ui.label(t("Click the form body to place the control.","Щёлкните в рабочей области формы."));}
+                    if let Some(edit) = clipboard_panel(
+                        ui, lang, s, None,
+                        self.selected.filter(|&index| m.controls.get(index).is_some_and(editable)),
+                        allow && !draft_dirty && action.is_none(),
+                    ) {
+                        action = Some(edit);
+                    }
                     if let Some(copy) = self.selected.and_then(|index| duplicate_control(s, index, m.controls.get(index)?))
                         && ui.add_enabled(allow && !draft_dirty, egui::Button::new(t("Duplicate selected", "Дублировать выбранный"))).clicked() {
                         action = Some(copy);
@@ -2681,7 +2781,8 @@ impl Designer {
                         WorkAction::Structure(edit) => {
                             selected = match &edit {
                                 StructureEdit::Add { name, .. }
-                                | StructureEdit::Duplicate { name, .. } => Some(name.clone()),
+                                | StructureEdit::Duplicate { name, .. }
+                                | StructureEdit::Paste { name, .. } => Some(name.clone()),
                                 StructureEdit::Remove { .. } => None,
                             };
                             current = Arc::new(

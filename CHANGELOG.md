@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Application-local UserForm clipboard: copy canonical streamed leaf controls between root surfaces and verified generated Frame/MultiPage pages. Paste assigns destination IDs, names and TabIndex, retains object bytes, and never copies VBA source or writes the clipboard to disk. Unsupported sites, parent controls and oversized objects are rejected.
+
 - On-canvas bottom-right resize handles for supported root controls and generated Frame/MultiPage leaf controls, with grid snapping and bounded sizes. Root geometry history includes resize; nested geometry remains staged.
 - Duplicate supported canonical streamed leaf controls at root or inside generated containers; preserve object bytes, assign unique names and IDs, retain source VBA unchanged (event handlers are not copied). Unsupported site metadata and parent copies are rejected.
 - Dedicated TabIndex order panels for verified root controls and generated Frame/MultiPage surfaces; reorder Site fields without changing the object stream, TabStop or VBA code.

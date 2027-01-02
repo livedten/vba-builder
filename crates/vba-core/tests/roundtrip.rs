@@ -2730,6 +2730,81 @@ fn duplicate_leaf_preserves_style_caption_and_global_names_after_reopen() {
 }
 
 #[test]
+fn clipboard_transfers_leaf_between_forms_and_generated_surfaces() {
+    use vba_core::{
+        form_preview::{StructureEdit, TextProperty, ToolboxControl},
+        vbeform::{ContainerTarget, LayoutSession, NestedEdit},
+    };
+    let temp = Temp::new();
+    let add = |kind, name: &str| StructureEdit::Add {
+        kind,
+        name: name.into(),
+        position: [100, 100],
+        size: [2200, 1300],
+    };
+    let source = LayoutSession::blank("SourceForm", "Source", [6000, 4000], false, 1251)
+        .unwrap()
+        .stage_structure(&add(ToolboxControl::Label, "Label1"))
+        .unwrap()
+        .stage_text(0, TextProperty::Caption, "Профиль")
+        .unwrap();
+    let mut style = source.style(0).unwrap().clone();
+    style.fore_color = Some(0x224466);
+    let source = source.stage_style(0, &style).unwrap();
+    let clipboard = source.copy_control(None, 0).unwrap();
+    assert_eq!(clipboard.kind(), ToolboxControl::Label);
+    assert_eq!(clipboard.position(), [100, 100]);
+    assert_eq!(clipboard.size(), [2200, 1300]);
+    assert!(source.copy_control(None, 99).is_err());
+    let dest = LayoutSession::blank("DestForm", "Destination", [6000, 4000], false, 1251)
+        .unwrap()
+        .stage_structure(&add(ToolboxControl::MultiPage, "MultiPage1"))
+        .unwrap();
+    assert!(dest.copy_control(None, 0).is_err());
+    let target = ContainerTarget {
+        root: 0,
+        page: Some(1),
+    };
+    let paste = |name: &str| StructureEdit::Paste {
+        clipboard: clipboard.clone(),
+        name: name.into(),
+        position: [300, 400],
+    };
+    let dest = dest
+        .stage_nested(target, &NestedEdit::Structure(paste("Label1")))
+        .unwrap();
+    assert!(dest.stage_structure(&paste("Label1")).is_err());
+    let child = &dest.nested_surface(target).unwrap().children[0];
+    assert_eq!(child.control.caption.as_deref(), Some("Профиль"));
+    assert_eq!(child.control.position, Some([300, 400]));
+    assert_eq!(child.style.as_ref(), Some(&style));
+    let copied_child = dest.copy_control(Some(target), 0).unwrap();
+    let dest = dest
+        .stage_structure(&StructureEdit::Paste {
+            clipboard: copied_child,
+            name: "Label2".into(),
+            position: [500, 600],
+        })
+        .unwrap();
+    assert_eq!(
+        dest.preview().controls[1].caption.as_deref(),
+        Some("Профиль")
+    );
+    style.tab_index = 1;
+    assert_eq!(dest.style(1), Some(&style));
+    assert_eq!(source.preview().controls.len(), 1);
+    assert_eq!(source.preview().controls[0].position, Some([100, 100]));
+    let out = temp.0.join("clipboard");
+    dest.write_new(&out).unwrap();
+    let reopened =
+        LayoutSession::from_pair(&out.join("DestForm.frm"), &out.join("DestForm.frx"), 1251)
+            .unwrap();
+    assert_eq!(dest.preview(), reopened.preview());
+    assert_eq!(dest.nested_surface(target), reopened.nested_surface(target));
+    assert_eq!(dest.code_body().unwrap(), reopened.code_body().unwrap());
+}
+
+#[test]
 fn toolbox_nested_leaf_edits_are_isolated_and_survive_reopening() {
     use vba_core::{
         form_preview::{GeometryEdit, StructureEdit, TextProperty, ToolboxControl},

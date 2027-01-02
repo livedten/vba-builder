@@ -1699,6 +1699,49 @@ impl LayoutSession {
                 .any(|surface| contains(surface, name))
     }
 
+    /// Snapshot a verified leaf on the root or a generated container surface.
+    pub fn copy_control(
+        &self,
+        target: Option<ContainerTarget>,
+        index: usize,
+    ) -> Result<crate::form_preview::ControlClipboard> {
+        use crate::form_preview as fp;
+        if !self.structural {
+            return Err(Error::format("clipboard unavailable for this form"));
+        }
+        let (_, mut c) = pair(
+            &decode(&self.frm, self.code_page)?,
+            &self.frx,
+            &self.filename,
+        )?;
+        let f = read_stream(&mut c, Path::new("/f"))?;
+        let o = read_stream(&mut c, Path::new("/o"))?;
+        let Some(target) = target else {
+            return fp::copy_leaf(&f, &o, index);
+        };
+        self.nested_surface(target)
+            .ok_or_else(|| Error::format("invalid container target"))?;
+        let id = fp::parent_sites(&f, &o)?
+            .into_iter()
+            .find_map(|(i, id)| (i == target.root).then_some(id))
+            .ok_or_else(|| Error::format("missing container site"))?;
+        let mut path = Path::new("/").join(parent_storage_name(id));
+        if let Some(page) = target.page {
+            let page_ids = fp::multipage_ids(
+                &read_stream(&mut c, &path.join("x"))?,
+                self.container(target.root).unwrap().page_labels.len(),
+            )?;
+            path = path.join(parent_storage_name(
+                *page_ids
+                    .get(page)
+                    .ok_or_else(|| Error::format("invalid page index"))?,
+            ));
+        }
+        let lf = read_stream(&mut c, &path.join("f"))?;
+        let lo = read_stream(&mut c, &path.join("o"))?;
+        fp::copy_leaf(&lf, &lo, index)
+    }
+
     /// Staged edits to a generated Frame or Page leaf. The root's global ID
     /// high-water mark prevents collisions across separate MSForms storages.
     pub fn stage_nested(&self, target: ContainerTarget, edit: &NestedEdit) -> Result<Self> {
@@ -1745,7 +1788,7 @@ impl LayoutSession {
                         }
                         name
                     }
-                    StructureEdit::Duplicate { name, .. } => {
+                    StructureEdit::Duplicate { name, .. } | StructureEdit::Paste { name, .. } => {
                         if self.contains_control_name(name) {
                             return Err(Error::format("duplicate control name"));
                         }
@@ -1772,7 +1815,9 @@ impl LayoutSession {
                 }
                 let adding = matches!(
                     edit,
-                    StructureEdit::Add { .. } | StructureEdit::Duplicate { .. }
+                    StructureEdit::Add { .. }
+                        | StructureEdit::Duplicate { .. }
+                        | StructureEdit::Paste { .. }
                 );
                 if adding {
                     let high = fp::max_control_id(&f, &o)?;
@@ -1863,7 +1908,9 @@ impl LayoutSession {
         let text = decode(&self.frm, self.code_page)?;
         let (frame, mut c) = pair(&text, &self.frx, &self.filename)?;
         let name = match edit {
-            StructureEdit::Add { name, .. } | StructureEdit::Duplicate { name, .. } => {
+            StructureEdit::Add { name, .. }
+            | StructureEdit::Duplicate { name, .. }
+            | StructureEdit::Paste { name, .. } => {
                 if self.contains_control_name(name) {
                     return Err(Error::format("duplicate control name"));
                 }
