@@ -618,10 +618,7 @@ fn canvas_commands(
                     t("Duplicate  Ctrl+D", "Дублировать  Ctrl+D"),
                 ),
             ] {
-                if ui
-                    .add_enabled(enabled, egui::Button::new(label))
-                    .clicked()
-                {
+                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
                     command = Some(action);
                     ui.close_menu();
                 }
@@ -1968,6 +1965,16 @@ impl Designer {
             if ui.button("100%").clicked() {
                 self.zoom = 1.;
             }
+            if let Some(value) = ui
+                .ctx()
+                .data(|d| d.get_temp::<Arc<ControlClipboard>>(clipboard_id()))
+            {
+                ui.label(format!(
+                    "{}: {}",
+                    t("Clipboard", "Буфер"),
+                    value.kind().name()
+                ));
+            }
         });
         ui.label(t(
             "Preview is approximate; images and nested controls may be missing.",
@@ -3179,7 +3186,9 @@ mod tests {
                         .unwrap()
                         .is_none()
                 );
-                assert!(ui.input(|input| input.events.iter().any(|e| matches!(e, egui::Event::Copy))));
+                assert!(
+                    ui.input(|input| input.events.iter().any(|e| matches!(e, egui::Event::Copy)))
+                );
             });
         });
     }
